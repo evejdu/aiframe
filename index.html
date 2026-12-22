@@ -26,6 +26,10 @@ button:disabled{opacity:.4}
 #saved img{width:70%;border-radius:4px}
 #saved dl{display:flex;width:100%;text-align:center}#saved dl div{flex:1}#saved dt{font-size:10px;color:#888}#saved dd{font-size:13px;font-weight:700;margin:0}
 #saved .f{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}#saved button[aria-pressed=true]{background:#38e06a;color:#000}
+#light{top:56px;left:8px;transform:none;max-width:62%;background:#5a3d00e6;text-align:left}
+#live{width:100%;max-width:440px;min-height:42px;background:#222;border-radius:21px;padding:10px 16px;text-align:center}
+#settings{flex-direction:column;align-items:stretch;background:#181818;border-radius:14px;padding:12px 16px}
+#settings label{display:flex;justify-content:space-between;padding:7px 0}#settings input{width:20px;height:20px}
 #zoom{background:#38e06a;color:#000;border:0;font-weight:700}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aaa}
 #shot{width:70px;height:70px;border-radius:50%;background:#fff;border:6px solid #000;outline:4px solid #fff;padding:0}
@@ -33,7 +37,14 @@ button:disabled{opacity:.4}
 small{color:#888;text-align:center;max-width:440px}
 [hidden]{display:none!important}
 </style></head><body>
-<header><b>AI FRAME</b><span id="status"></span><button id="level">수평</button></header>
+<header><b>AI FRAME</b><span id="status"></span><button id="level">수평</button><button id="gear" aria-expanded="false">설정</button></header>
+<div class="row" id="settings" hidden>
+  <label>구도 윤곽선<input type="checkbox" id="sGuide"></label>
+  <label>방향 화살표<input type="checkbox" id="sArrow"></label>
+  <label>안내 문구<input type="checkbox" id="sText"></label>
+  <label>실시간 안내<input type="checkbox" id="sLive"></label>
+  <label>빛 안내<input type="checkbox" id="sLight"></label>
+</div>
 <div id="stage">
   <video id="video" playsinline muted hidden></video><img id="photo" alt="불러온 사진" hidden>
   <canvas id="over"></canvas>
@@ -41,8 +52,10 @@ small{color:#888;text-align:center;max-width:440px}
   <div id="hint" class="pill" role="status" hidden></div>
   <div id="count" class="pill" hidden></div>
   <div id="comp" hidden></div>
+  <div id="light" class="pill" role="status" hidden></div>
   <div id="zoomrow"><button id="zoom" hidden></button><button id="cancel" aria-label="가이드 닫기" hidden>✕</button></div>
 </div>
+<div id="live" role="status" hidden></div>
 <div id="tip" hidden><b>총평</b><span id="summary"></span><div id="angle"></div></div>
 <div class="row">
   <label class="btn">사진<input id="file" type="file" accept="image/*" hidden></label>
@@ -91,6 +104,108 @@ function shift(a,b){ // a에서 b로 장면이 몇 칸 움직였는지
   return {x:fx/72,y:fy/96};
 }
 
+// ---------- 설정 ----------
+const opt={guide:true,arrow:true,text:true,live:true,light:true};
+try{Object.assign(opt,JSON.parse(localStorage.getItem('aiframe-opt')||'{}'))}catch(e){}
+for(const key in opt){
+  const box=$('s'+key[0].toUpperCase()+key.slice(1)); box.checked=opt[key];
+  box.onchange=()=>{opt[key]=box.checked; try{localStorage.setItem('aiframe-opt',JSON.stringify(opt))}catch(e){} if(!opt.live)resetLive()};
+}
+$('gear').onclick=()=>{$('settings').hidden=!$('settings').hidden; $('gear').setAttribute('aria-expanded',!$('settings').hidden)};
+
+// ---------- 빛 분석 ----------
+let lightMsg='', lightSeen='', lightCount=0, side='';
+function measure(canvas){
+  const c=document.createElement('canvas'); c.width=48; c.height=64;
+  const x=c.getContext('2d',{willReadFrequently:true}); x.drawImage(canvas,0,0,48,64);
+  const d=x.getImageData(0,0,48,64).data; const sum={all:[0,0],in:[0,0],out:[0,0],l:[0,0],r:[0,0]};
+  const add=(k,v)=>{sum[k][0]+=v;sum[k][1]++};
+  for(let j=0;j<64;j++)for(let i=0;i<48;i++){const n=(j*48+i)*4, v=d[n]*.3+d[n+1]*.6+d[n+2]*.1;
+    add('all',v); add(i>=12&&i<36&&j>=16&&j<48?'in':'out',v); add(i<24?'l':'r',v)}
+  return Object.fromEntries(Object.entries(sum).map(([k,[t,n]])=>[k,t/n]));
+}
+function lightAdvice(m){
+  if(m.all<50) return '어두워요. 더 밝은 곳으로 가거나 조명을 켜보세요';
+  if(m.out>150&&m.in<110&&m.out-m.in>50) return '역광일 수 있어요. 빛을 등지거나 방향을 바꿔보세요';
+  if(m.all>215) return '너무 밝아요. 강한 빛을 피해보세요';
+  return '';
+}
+function checkLight(){
+  if(mode!=='camera'){$('light').hidden=true;return}
+  const m=measure(video), now=lightAdvice(m);
+  side=Math.abs(m.l-m.r)>35?(m.l>m.r?'왼쪽':'오른쪽'):'';
+  lightCount=now===lightSeen?lightCount+1:1; lightSeen=now;
+  if(lightCount>=3) lightMsg=now; // 세 번 연속일 때만 바꿔 깜빡임 방지
+  $('light').textContent='☀ '+lightMsg; $('light').hidden=!(opt.light&&lightMsg);
+}
+
+// ---------- 실시간 안내 (AI 가이드를 누르기 전) ----------
+const OPPOSITE={left:'right',right:'left',up:'down',down:'up',closer:'back',back:'closer'};
+let live=null, shownAt=0, waiting='', waitCount=0, lastArrow={}, smooth=null, liveBusy=false;
+function resetLive(){live=null;shownAt=0;waiting='';waitCount=0;lastArrow={};smooth=null}
+const msg=(text,arrow=null,good=false)=>({text,arrow,good});
+function liveAdvice(box){
+  if(tilt.roll!==null&&Math.abs(tilt.roll)>(live?.text.startsWith('수평')?1.5:4))
+    return msg(tilt.roll>0?'수평을 맞춰요. 오른쪽으로 살짝 돌려요':'수평을 맞춰요. 왼쪽으로 살짝 돌려요');
+  if(!box) return msg('찍고 싶은 대상을 비추거나 AI 가이드를 눌러요');
+  const size=Math.max(box.w,box.h);
+  if(size<.25) return msg('조금 가까이 가보세요','closer');
+  if(size>.95&&box.w>.9) return msg('조금 뒤로 물러나 보세요','back');
+  const tx=[.33,.5,.67].reduce((a,b)=>Math.abs(box.cx-b)<Math.abs(box.cx-a)?b:a);
+  const dx=box.cx-tx, clipped=box.y<.03&&box.y+box.h>.97;
+  const dy=clipped?0:box.person?(box.y<.02?-.2:box.y>.4?box.y-.15:0):box.cy-.5;
+  const lim=live&&live.arrow?.06:.1;
+  if(Math.abs(dx)>lim&&Math.abs(dx)>=Math.abs(dy)) return dx<0?msg('카메라를 조금 왼쪽으로','left'):msg('카메라를 조금 오른쪽으로','right');
+  if(Math.abs(dy)>lim) return dy<0?msg('카메라를 조금 위로','up'):msg('카메라를 조금 아래로','down');
+  return msg('좋아요! 지금 찍어보세요',null,true);
+}
+function settle(next,now){
+  if(next.arrow&&now-(lastArrow[OPPOSITE[next.arrow]]??-1e9)<6000) next=msg('좋아요! 지금 찍어보세요',null,true);
+  if(!live){live=next;shownAt=now}
+  else if(next.text===live.text){waiting=''}
+  else{waitCount=next.text===waiting?waitCount+1:1; waiting=next.text;
+    if(waitCount>=3&&now-shownAt>1500){live=next;shownAt=now;waiting=''}}
+  if(live.arrow) lastArrow[live.arrow]=now;
+}
+async function liveStep(){
+  if(liveBusy||mode!=='camera'||phase!=='idle'||!opt.live) return;
+  liveBusy=true; const me=run;
+  try{
+    const det=await loadDetector(), frame=grab(480);
+    if(me!==run||phase!=='idle') return;
+    const found=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
+      .map(d=>{const b=d.boundingBox;return{person:d.categories[0].categoryName==='person',x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height}})
+      .sort((a,b)=>b.w*b.h-a.w*a.h)[0]||null;
+    if(found&&smooth&&Math.hypot(found.x-smooth.x,found.y-smooth.y)<.3) for(const k of['x','y','w','h']) found[k]=smooth[k]*.6+found[k]*.4;
+    smooth=found; if(found){found.cx=found.x+found.w/2;found.cy=found.y+found.h/2}
+    settle(liveAdvice(found),performance.now());
+  }catch(e){console.warn('live',e); live=msg('실시간 인식을 쓸 수 없어요. AI 가이드를 눌러보세요')}
+  finally{liveBusy=false}
+}
+// 초록 점을 맞추는 동안의 짧은 문구
+let alignWord=null, alignAt=0;
+function alignAdvice(dx,dy){
+  const now=performance.now();
+  const next=Math.abs(dx)>=Math.abs(dy)?(dx>0?msg('카메라를 조금 오른쪽으로','right'):msg('카메라를 조금 왼쪽으로','left'))
+                                      :(dy>0?msg('카메라를 조금 아래로','down'):msg('카메라를 조금 위로','up'));
+  if(!alignWord||(next.text!==alignWord.text&&now-alignAt>1200)){alignWord=next;alignAt=now}
+  return alignWord;
+}
+function arrow(type,w,h){
+  if(!opt.arrow||!type) return;
+  const pos={left:['←',30,h/2],right:['→',w-30,h/2],up:['↑',w/2,104],down:['↓',w/2,h-64]}[type];
+  ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 46px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.shadowColor='#000';ctx.shadowBlur=6;
+  if(pos) ctx.fillText(...pos);
+  else{const g=type==='closer'?['↖','↗','↙','↘']:['↘','↙','↗','↖'];[[34,110],[w-34,110],[34,h-70],[w-34,h-70]].forEach((q,i)=>ctx.fillText(g[i],...q))}
+  ctx.restore();
+}
+function showLive(){
+  const on=mode==='camera'&&phase==='idle'&&opt.live&&opt.text&&live;
+  const text=on?live.text:''; if($('live').textContent!==text) $('live').textContent=text;
+  $('live').hidden=!on; $('live').style.color=on&&live.good?'#7cf5c4':'#fff';
+}
+setInterval(()=>{if(mode==='camera') checkLight(); else $('light').hidden=true; liveStep().then(showLive); showLive()},500);
+
 // ---------- 분석 ----------
 const PROMPT=pitch=>`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
 더 좋은 사진이 되도록 (1) 어느 영역으로 확대해 잡을지 (2) 확대 후 주요 피사체가 각각 어디에 오면 좋은지 정해줘.
@@ -130,14 +245,18 @@ function findVP(px,W,H){
 }
 
 // Claude를 못 쓸 때: 폰 안의 객체 인식 + 간단한 규칙
-let detector;
-async function basic(canvas){
-  if(!detector){
+let detector, loading;
+function loadDetector(){
+  return loading||=(async()=>{
     const v=await import('./vision_bundle.mjs');
     const bytes=new Uint8Array(await(await fetch('./model.tflite')).arrayBuffer());
     detector=await v.ObjectDetector.createFromOptions({wasmLoaderPath:'./vision_wasm_internal.js',wasmBinaryPath:'./vision_wasm_internal.wasm'},
       {baseOptions:{modelAssetBuffer:bytes},runningMode:'IMAGE',scoreThreshold:.35,maxResults:4});
-  }
+    return detector;
+  })().catch(e=>{loading=null;throw e});
+}
+async function basic(canvas){
+  await loadDetector();
   const ko={person:'인물',cup:'컵',bowl:'그릇',cake:'케이크',donut:'빵',sandwich:'빵',dog:'강아지',cat:'고양이',car:'자동차',bottle:'병','wine glass':'잔'};
   const found=detector.detect(canvas).detections.filter(d=>d.categories[0].categoryName!=='dining table').map(d=>{const b=d.boundingBox;
     return{name:ko[d.categories[0].categoryName]||'대상',x:b.originX/canvas.width,y:b.originY/canvas.height,w:b.width/canvas.width,h:b.height/canvas.height}}).slice(0,3);
@@ -178,7 +297,7 @@ async function ask(canvas){
 
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 function reset(){
-  run++; phase='idle'; plan=null; zoomed=1; alignedAt=0;
+  run++; phase='idle'; resetLive(); alignWord=null; plan=null; zoomed=1; alignedAt=0;
   video.style.transform=photo.style.transform='';
   for(const id of['hint','count','tip','zoom','cancel','comp']) $(id).hidden=true;
   $('status').textContent=''; $('guide').disabled=!mode;
@@ -204,7 +323,7 @@ async function start(){
 
 let angleState='';
 function showTip(){
-  $('summary').textContent=plan.summary; $('tip').hidden=false;
+  $('summary').textContent=plan.summary+(opt.light&&side?` 빛이 ${side}에서 더 밝게 들어와요. 그림자 위치를 확인해 보세요.`:''); $('tip').hidden=!opt.text;
   $('comp').textContent='▦ '+plan.title; $('comp').hidden=false; angleState=''; showAngle();
 }
 // 권장 각도와 지금 각도를 비교 (경계에서 깜빡이지 않게 여유를 둠)
@@ -243,9 +362,13 @@ function draw(){
   const [W,H]=size(source()); if(!W) return;
   const k=Math.min(r.width/W,r.height/H), w=W*k, h=H*k; ctx.translate((r.width-w)/2,(r.height-h)/2);
 
+  if(phase==='idle'&&mode==='camera'&&opt.live&&live){
+    if(opt.guide&&smooth){ctx.strokeStyle='#ffffffaa';ctx.lineWidth=1.5;ctx.strokeRect(smooth.x*w,smooth.y*h,smooth.w*w,smooth.h*h)}
+    arrow(live.arrow,w,h);
+  }
   if(phase==='align'){
     const c=plan.crop, dx=c.x+c.s/2+offset.x, dy=c.y+c.s/2+offset.y;
-    corners((c.x+offset.x)*w,(c.y+offset.y)*h,c.s*w,c.s*h);
+    if(opt.guide) corners((c.x+offset.x)*w,(c.y+offset.y)*h,c.s*w,c.s*h);
     const px=Math.max(.03,Math.min(.97,dx))*w, py=Math.max(.03,Math.min(.97,dy))*h;
     const dist=Math.hypot(px-w/2,py-h/2), ok=dist<w*(alignedAt?.09:.06);
     ring(w/2,h/2,14,'#fff');
@@ -254,12 +377,14 @@ function draw(){
     if(ok&&!alignedAt) alignedAt=performance.now();
     if(!ok) alignedAt=0;
     const done=alignedAt&&performance.now()-alignedAt>400;
-    hint(done?'맞았어요 · 아래 버튼을 눌러주세요':'초록 점을 화면 중앙에 맞춰주세요');
+    const word=ok?null:alignAdvice(dx-.5,dy-.5);
+    if(word) arrow(word.arrow,w,h);
+    hint(done?'맞았어요 · 아래 버튼을 눌러주세요':!opt.text?'':ok?'좋아요, 그대로 멈춰요':'초록 점을 중앙에 · '+word.text);
     $('zoom').textContent=plan.zoom>=1.15?`${plan.zoom}x 확대`:'배치 보기';
     $('zoom').hidden=!done;
   }
-  if(phase==='frame'){const c=plan.crop;corners(c.x*w,c.y*h,c.s*w,c.s*h)}
-  if(phase==='guide'||phase==='frame'){
+  if(phase==='frame'&&opt.guide){const c=plan.crop;corners(c.x*w,c.y*h,c.s*w,c.s*h)}
+  if((phase==='guide'||phase==='frame')&&opt.guide){
     const c=phase==='frame'?plan.crop:{x:0,y:0,s:1}, X=u=>(c.x+u*c.s)*w, Y=v=>(c.y+v*c.s)*h;
     const line=(a,b,c2,d)=>{ctx.moveTo(X(a),Y(b));ctx.lineTo(X(c2),Y(d))};
     ctx.strokeStyle='#ffffff55';ctx.lineWidth=1;ctx.beginPath();
