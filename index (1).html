@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI FRAME</title>
+<meta name="claude:search" content="휴대폰 카메라 화면을 AI가 분석해 초록 점으로 구도를 맞추고, 확대 후 노란 배치 상자와 촬영 팁을 보여주는 AI 카메라 웹앱.">
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#000;color:#fff;font:15px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:8px 10px;gap:10px}
+header,.row{display:flex;gap:10px;align-items:center;justify-content:center;width:100%;max-width:440px}
+header b{font-size:19px;margin-right:auto}
+#status{color:#7cf5c4;font-size:13px}
+button,label.btn{background:#222;color:#fff;border:1px solid #444;border-radius:20px;padding:9px 14px;font:inherit;font-size:14px;cursor:pointer}
+button:disabled{opacity:.4}
+#stage{position:relative;width:100%;max-width:440px;aspect-ratio:3/4;background:#111;border-radius:14px;overflow:hidden}
+#stage video,#stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transition:transform .5s}
+#over{position:absolute;inset:0;width:100%;height:100%}
+.pill{position:absolute;left:50%;transform:translateX(-50%);background:#000b;border-radius:20px;padding:8px 14px;font-size:13px;text-align:center}
+#hint{top:10px;width:max-content;max-width:92%}
+#count{top:12%;font-size:56px;font-weight:700;background:none;text-shadow:0 0 8px #000}
+#tip{width:100%;max-width:440px;background:#222;border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.45}
+#zoomrow{position:absolute;bottom:10px;left:0;right:0;display:flex;gap:8px;justify-content:center}
+#comp{position:absolute;top:54px;right:8px;background:#000b;border-radius:16px;padding:6px 12px;font-size:13px}
+#tip b{color:#ffe14d;display:block;font-size:12px}
+#angle{color:#7cf5c4;margin-top:4px}
+#saved{flex-direction:column;background:#fff;color:#111;border-radius:14px;padding:14px}
+#saved img{width:70%;border-radius:4px}
+#saved dl{display:flex;width:100%;text-align:center}#saved dl div{flex:1}#saved dt{font-size:10px;color:#888}#saved dd{font-size:13px;font-weight:700;margin:0}
+#saved .f{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}#saved button[aria-pressed=true]{background:#38e06a;color:#000}
+#zoom{background:#38e06a;color:#000;border:0;font-weight:700}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aaa}
+#shot{width:70px;height:70px;border-radius:50%;background:#fff;border:6px solid #000;outline:4px solid #fff;padding:0}
+#guide{width:96px;border-color:#ffe14d;color:#ffe14d}
+small{color:#888;text-align:center;max-width:440px}
+[hidden]{display:none!important}
+</style></head><body>
+<header><b>AI FRAME</b><span id="status"></span><button id="level">수평</button></header>
+<div id="stage">
+  <video id="video" playsinline muted hidden></video><img id="photo" alt="불러온 사진" hidden>
+  <canvas id="over"></canvas>
+  <div id="empty">‘카메라 켜기’를 누르거나 사진을 불러오세요</div>
+  <div id="hint" class="pill" role="status" hidden></div>
+  <div id="count" class="pill" hidden></div>
+  <div id="comp" hidden></div>
+  <div id="zoomrow"><button id="zoom" hidden></button><button id="cancel" aria-label="가이드 닫기" hidden>✕</button></div>
+</div>
+<div id="tip" hidden><b>총평</b><span id="summary"></span><div id="angle"></div></div>
+<div class="row">
+  <label class="btn">사진<input id="file" type="file" accept="image/*" hidden></label>
+  <button id="shot" aria-label="촬영" disabled></button>
+  <button id="guide" disabled>AI 가이드</button>
+</div>
+<div class="row"><button id="cam">카메라 켜기</button></div>
+<div class="row" id="saved" hidden></div>
+<small id="note"></small>
+<script type="module">
+const $=id=>document.getElementById(id);
+const video=$('video'), photo=$('photo'), over=$('over'), ctx=over.getContext('2d');
+let mode=null, phase='idle', plan=null, zoomed=1, run=0, offset={x:0,y:0}, base={x:0,y:0}, prev=null, alignedAt=0, tilt={roll:null,pitch:null};
+const cl=v=>Math.max(0,Math.min(1,+v||0));
+$('note').textContent=window.claude?'AI 가이드를 누르면 화면 한 장이 Claude로 전송되고, 내 Claude 사용량이 쓰여요.':'분석은 폰 안에서 해요. 화면은 밖으로 전송되지 않아요.';
+const NAMES={radial:'소실점 구도',thirds:'3분할 구도',center:'중앙 구도',diagonal:'대각선 구도',circle:'원형 구도',symmetry:'대칭 구도'};
+const angleName=p=>p<-10?'로우 앵글':p<15?'눈높이 앵글':p<60?'하이 앵글':'탑뷰 (위에서)';
+const source=()=>mode==='photo'?photo:video;
+const size=s=>[s.videoWidth||s.naturalWidth, s.videoHeight||s.naturalHeight];
+
+// 지금 화면에 보이는 영역(확대 반영)을 캔버스로
+function grab(maxSide, z=zoomed){
+  const s=source(), [W,H]=size(s), cw=W/z, ch=H/z, k=Math.min(1,maxSide/Math.max(cw,ch));
+  const c=document.createElement('canvas'); c.width=Math.round(cw*k); c.height=Math.round(ch*k);
+  c.getContext('2d').drawImage(s,(W-cw)/2,(H-ch)/2,cw,ch,0,0,c.width,c.height);
+  return c;
+}
+
+// ---------- 화면 움직임 추적 (초록 점이 실제 장면에 붙어 있게) ----------
+function gray(){
+  const c=document.createElement('canvas'); c.width=72; c.height=96;
+  const x=c.getContext('2d',{willReadFrequently:true}); x.drawImage(video,0,0,72,96);
+  const d=x.getImageData(0,0,72,96).data, g=new Float32Array(72*96);
+  let sum=0; for(let i=0;i<g.length;i++){g[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1;sum+=g[i]}
+  const mean=sum/g.length; for(let i=0;i<g.length;i++) g[i]-=mean;
+  return g;
+}
+function shift(a,b){ // a에서 b로 장면이 몇 칸 움직였는지
+  const R=9, err=(dx,dy)=>{let e=0,n=0;for(let y=12;y<84;y+=3)for(let x=12;x<60;x+=3){e+=Math.abs(a[y*72+x]-b[(y+dy)*72+x+dx]);n++}return e/n};
+  let best={e:err(0,0),x:0,y:0};
+  for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++){const e=err(dx,dy);if(e<best.e-.8)best={e,x:dx,y:dy}}
+  const sub=(l,m,r)=>{const d=l-2*m+r;return d>0?Math.max(-.5,Math.min(.5,(l-r)/(2*d))):0};
+  let fx=best.x, fy=best.y;
+  if(Math.abs(fx)<R) fx+=sub(err(best.x-1,best.y),best.e,err(best.x+1,best.y));
+  if(Math.abs(fy)<R) fy+=sub(err(best.x,best.y-1),best.e,err(best.x,best.y+1));
+  return {x:fx/72,y:fy/96};
+}
+
+// ---------- 분석 ----------
+const PROMPT=pitch=>`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
+더 좋은 사진이 되도록 (1) 어느 영역으로 확대해 잡을지 (2) 확대 후 주요 피사체가 각각 어디에 오면 좋은지 정해줘.
+${pitch===null?'':`카메라는 현재 약 ${Math.round(pitch)}도 내려다보는 중(음수면 올려다봄).`}
+좌표는 0~1 비율, 왼쪽 위가 0,0. JSON만 답해:
+{"scene":"음식","crop":{"x":0.1,"y":0.2,"w":0.7,"h":0.7},"items":[{"name":"컵","x":0.05,"y":0.1,"w":0.4,"h":0.4}],"composition":"radial","title":"소실점 골목","vp":{"x":0.5,"y":0.45},"pitch":0,"angle":"눈높이에서 길 끝을 바라보세요","summary":"두 문장 이내의 총평과 배치 조언"}
+규칙: crop은 원본 화면 기준이고 w와 h는 같은 값(비율 유지), 0.25~1. 먼 풍경이나 골목은 과감히 좁게 잡아도 돼. items는 확대한 화면(crop) 기준의 권장 위치로 최대 3개, 실제로 보이는 것만. composition은 radial(길·복도처럼 선이 한 점에 모일 때), thirds, center, diagonal, circle, symmetry 중 하나. title은 10자 이내 구도 이름. vp는 radial일 때 소실점 위치(확대한 화면 기준). pitch는 권장 카메라 각도(도, 내려다보면 양수, 올려다보면 음수, 정면 0). 보이지 않는 공간으로 이동하라고 하지 마. 한국어로, 짧고 쉽게.`;
+
+function clean(r){
+  const s=Math.max(.25,Math.min(1,+r.crop?.w||1));
+  const comp=NAMES[r.composition]?r.composition:'thirds';
+  return {scene:String(r.scene||'').slice(0,12), angle:String(r.angle||''), summary:String(r.summary||''), composition:comp, title:String(r.title||NAMES[comp]).slice(0,14),
+    vp:r.vp?{x:cl(r.vp.x),y:cl(r.vp.y)}:{x:.5,y:.5}, pitch:Number.isFinite(+r.pitch)?Math.max(-60,Math.min(90,+r.pitch)):0,
+    crop:{x:Math.min(cl(r.crop?.x),1-s),y:Math.min(cl(r.crop?.y),1-s),s},
+    items:(Array.isArray(r.items)?r.items:[]).slice(0,3).map(i=>({name:String(i.name||'').slice(0,8),x:cl(i.x),y:cl(i.y),w:cl(i.w),h:cl(i.h)}))};
+}
+
+// 비스듬한 선들이 가장 많이 모이는 점(소실점)을 찾는다
+function findVP(px,W,H){
+  const g=i=>px[i*4]*.3+px[i*4+1]*.6+px[i*4+2]*.1, edges=[];
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;
+    const gx=g(i-W+1)+2*g(i+1)+g(i+W+1)-g(i-W-1)-2*g(i-1)-g(i+W-1), gy=g(i+W-1)+2*g(i+W)+g(i+W+1)-g(i-W-1)-2*g(i-W)-g(i-W+1);
+    const m=Math.hypot(gx,gy); if(m<120) continue;
+    const dx=-gy/m, dy=gx/m, a=Math.abs(Math.atan2(dy,dx))*180/Math.PI, b=a>90?180-a:a;
+    if(b>15&&b<75) edges.push([x,y,dx,dy,b>0&&dx*dy>0?1:-1]);
+  }
+  if(edges.length<150) return null;
+  let best={score:0};
+  for(let vy=H*.2;vy<=H*.8;vy+=4)for(let vx=W*.15;vx<=W*.85;vx+=4){
+    let up=0,down=0;
+    for(const[x,y,dx,dy,sign]of edges){const rx=vx-x,ry=vy-y,d=Math.hypot(rx,ry); if(d<8) continue;
+      if(Math.abs(rx*dy-ry*dx)/d<.06) sign>0?up++:down++;}
+    const score=Math.min(up,down); // 양쪽 방향의 선이 모두 모여야 함
+    if(score>best.score) best={score,x:vx/W,y:vy/H};
+  }
+  return best.score>edges.length*.14?best:null;
+}
+
+// Claude를 못 쓸 때: 폰 안의 객체 인식 + 간단한 규칙
+let detector;
+async function basic(canvas){
+  if(!detector){
+    const v=await import('./vision_bundle.mjs');
+    const bytes=new Uint8Array(await(await fetch('./model.tflite')).arrayBuffer());
+    detector=await v.ObjectDetector.createFromOptions({wasmLoaderPath:'./vision_wasm_internal.js',wasmBinaryPath:'./vision_wasm_internal.wasm'},
+      {baseOptions:{modelAssetBuffer:bytes},runningMode:'IMAGE',scoreThreshold:.35,maxResults:4});
+  }
+  const ko={person:'인물',cup:'컵',bowl:'그릇',cake:'케이크',donut:'빵',sandwich:'빵',dog:'강아지',cat:'고양이',car:'자동차',bottle:'병','wine glass':'잔'};
+  const found=detector.detect(canvas).detections.filter(d=>d.categories[0].categoryName!=='dining table').map(d=>{const b=d.boundingBox;
+    return{name:ko[d.categories[0].categoryName]||'대상',x:b.originX/canvas.width,y:b.originY/canvas.height,w:b.width/canvas.width,h:b.height/canvas.height}}).slice(0,3);
+  let crop={x:0,y:0,w:1};
+  if(found.length){
+    const l=Math.min(...found.map(i=>i.x)),t=Math.min(...found.map(i=>i.y)),r=Math.max(...found.map(i=>i.x+i.w)),b=Math.max(...found.map(i=>i.y+i.h));
+    const s=Math.max(.5,Math.min(1,Math.max(r-l,b-t)*1.15));
+    crop={x:cl((l+r)/2-s/2),y:cl((t+b)/2-s/2),w:s};
+  }
+  const small=document.createElement('canvas'); small.width=120; small.height=Math.round(120*canvas.height/canvas.width);
+  const sx=small.getContext('2d',{willReadFrequently:true}); sx.drawImage(canvas,0,0,small.width,small.height);
+  const big=found.some(i=>i.name!=='대상'&&i.w*i.h>.2);
+  const vp=big?null:findVP(sx.getImageData(0,0,small.width,small.height).data,small.width,small.height);
+  if(vp){
+    const z=.6, c={x:cl(Math.min(vp.x-z/2,1-z)),y:cl(Math.min(vp.y-z/2,1-z)),w:z};
+    return clean({scene:'거리·건물',crop:c,composition:'radial',vp:{x:(vp.x-c.x)/z,y:(vp.y-c.y)/z},pitch:0,
+      angle:'폰을 세워 정면을 바라보세요',summary:'선이 모이는 소실점을 가운데 교차점에 두고 수평을 맞춰 찍어보세요.'});
+  }
+  const names=found.map(i=>i.name), food=names.some(n=>['컵','그릇','케이크','빵','병','잔'].includes(n)), person=names.includes('인물');
+  const p=clean({scene:food?'음식':person?'인물':'',crop,items:[],composition:food?'diagonal':'thirds',pitch:food?45:0,
+    angle:food?'45도쯤 내려다보면 좋아요':person?'눈높이에서 찍어보세요':'폰을 세워 정면에서 찍어보세요',
+    summary:found.length?'주요 대상이 잘리지 않게 화면을 채워 담아보세요.':'대상을 찾지 못했어요. 수평선이나 주인공을 3분할 선에 맞춰보세요.'});
+  p.items=found.map(i=>({name:i.name,x:cl((i.x-p.crop.x)/p.crop.s),y:cl((i.y-p.crop.y)/p.crop.s),w:cl(i.w/p.crop.s),h:cl(i.h/p.crop.s)}));
+  return p;
+}
+
+async function ask(canvas){
+  try{
+    const sample=await window.claude?.use('sample');
+    if(!sample) throw {code:'unavailable'};
+    const blob=await new Promise(r=>canvas.toBlob(r,'image/jpeg',.85));
+    return {...clean(await sample.json(PROMPT(tilt.pitch),{images:blob,cache:false})),by:'Claude'};
+  }catch(e){
+    console.warn('sample',e?.code||e);
+    return {...await basic(canvas),by:e?.code==='rate_limited'?'간단 분석 (사용량 한도)':'간단 분석'};
+  }
+}
+
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function reset(){
+  run++; phase='idle'; plan=null; zoomed=1; alignedAt=0;
+  video.style.transform=photo.style.transform='';
+  for(const id of['hint','count','tip','zoom','cancel','comp']) $(id).hidden=true;
+  $('status').textContent=''; $('guide').disabled=!mode;
+}
+function hint(text){$('hint').textContent=text;$('hint').hidden=!text}
+
+async function start(){
+  reset(); const me=run; phase='analyzing'; $('guide').disabled=true; $('cancel').hidden=false;
+  offset={x:0,y:0}; base={x:0,y:0}; prev=mode==='camera'?gray():null;
+  const canvas=grab(1024);
+  const answer=ask(canvas);
+  answer.catch(()=>{});
+  hint('분석 중… 폰을 잠시 그대로 두세요');
+  if(mode==='camera') for(const n of[3,2,1]){ if(me!==run) return; $('count').textContent=n; $('count').hidden=false; await wait(800); }
+  $('count').hidden=true;
+  let p; try{p=await answer}catch(e){console.error(e); if(me===run){reset();hint('분석하지 못했어요. 다시 눌러주세요')} return}
+  if(me!==run) return;
+  plan=p; $('status').textContent=(p.scene?p.scene+' · ':'')+p.by;
+  plan.zoom=Math.min(4,Math.round(10/plan.crop.s)/10);
+  if(mode==='photo'){phase='frame'; hint('초록 테두리가 추천 구도예요'); showTip(); return}
+  phase='align';
+}
+
+let angleState='';
+function showTip(){
+  $('summary').textContent=plan.summary; $('tip').hidden=false;
+  $('comp').textContent='▦ '+plan.title; $('comp').hidden=false; angleState=''; showAngle();
+}
+// 권장 각도와 지금 각도를 비교 (경계에서 깜빡이지 않게 여유를 둠)
+function showAngle(){
+  if(!plan) return;
+  let text=`앵글: ${angleName(plan.pitch)} · ${plan.angle}`;
+  if(mode==='camera'&&tilt.pitch!==null){
+    const d=tilt.pitch-plan.pitch, lim=angleState==='ok'?16:10;
+    angleState=Math.abs(d)<=lim?'ok':d>0?'up':'down';
+    text+=` (지금 ${Math.round(tilt.pitch/5)*5}° → ${{ok:'딱 좋아요 ✓',up:'카메라를 조금 들어 올려요 ↑',down:'카메라를 조금 숙여요 ↓'}[angleState]})`;
+  }
+  if($('angle').textContent!==text) $('angle').textContent=text;
+}
+setInterval(()=>{if(phase==='guide')showAngle()},700);
+function enterGuide(){
+  zoomed=plan.zoom>=1.15?plan.zoom:1;
+  video.style.transform=`scale(${zoomed})`;
+  phase='guide'; $('zoom').hidden=true; hint('노란 상자에 맞춰 배치하고 찍어보세요'); showTip();
+}
+$('zoom').onclick=enterGuide;
+$('guide').onclick=start;
+$('cancel').onclick=reset;
+
+// ---------- 그리기 ----------
+function corners(x,y,w,h){
+  const l=Math.min(w,h)*.2; ctx.strokeStyle='#38e06a'; ctx.lineWidth=3; ctx.beginPath();
+  for(const[px,py,dx,dy]of[[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]]){ctx.moveTo(px+dx*l,py);ctx.lineTo(px,py);ctx.lineTo(px,py+dy*l)}
+  ctx.stroke();
+}
+function ring(x,y,r,color,fill){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=2;fill?ctx.fill():ctx.stroke()}
+function draw(){
+  const r=$('stage').getBoundingClientRect(), dpr=devicePixelRatio||1;
+  if(over.width!==Math.round(r.width*dpr)||over.height!==Math.round(r.height*dpr)){over.width=Math.round(r.width*dpr);over.height=Math.round(r.height*dpr)}
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,r.width,r.height);
+  if(!mode) return;
+  const [W,H]=size(source()); if(!W) return;
+  const k=Math.min(r.width/W,r.height/H), w=W*k, h=H*k; ctx.translate((r.width-w)/2,(r.height-h)/2);
+
+  if(phase==='align'){
+    const c=plan.crop, dx=c.x+c.s/2+offset.x, dy=c.y+c.s/2+offset.y;
+    corners((c.x+offset.x)*w,(c.y+offset.y)*h,c.s*w,c.s*h);
+    const px=Math.max(.03,Math.min(.97,dx))*w, py=Math.max(.03,Math.min(.97,dy))*h;
+    const dist=Math.hypot(px-w/2,py-h/2), ok=dist<w*(alignedAt?.09:.06);
+    ring(w/2,h/2,14,'#fff');
+    if(!ok){ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(w/2,h/2);ctx.lineTo(px,py);ctx.strokeStyle='#38e06a';ctx.stroke();ctx.setLineDash([])}
+    ring(px,py,7,'#38e06a',true);
+    if(ok&&!alignedAt) alignedAt=performance.now();
+    if(!ok) alignedAt=0;
+    const done=alignedAt&&performance.now()-alignedAt>400;
+    hint(done?'맞았어요 · 아래 버튼을 눌러주세요':'초록 점을 화면 중앙에 맞춰주세요');
+    $('zoom').textContent=plan.zoom>=1.15?`${plan.zoom}x 확대`:'배치 보기';
+    $('zoom').hidden=!done;
+  }
+  if(phase==='frame'){const c=plan.crop;corners(c.x*w,c.y*h,c.s*w,c.s*h)}
+  if(phase==='guide'||phase==='frame'){
+    const c=phase==='frame'?plan.crop:{x:0,y:0,s:1}, X=u=>(c.x+u*c.s)*w, Y=v=>(c.y+v*c.s)*h;
+    const line=(a,b,c2,d)=>{ctx.moveTo(X(a),Y(b));ctx.lineTo(X(c2),Y(d))};
+    ctx.strokeStyle='#ffffff55';ctx.lineWidth=1;ctx.beginPath();
+    if(['thirds','diagonal','circle'].includes(plan.composition)) for(const t of[1/3,2/3]){line(t,0,t,1);line(0,t,1,t)}
+    ctx.stroke();
+    ctx.strokeStyle='#ff9f43';ctx.lineWidth=1.5;ctx.beginPath();
+    const v=plan.vp;
+    if(plan.composition==='radial'){for(const[a,b]of[[0,0],[1,0],[0,1],[1,1]])line(v.x,v.y,a,b);line(v.x,0,v.x,1);line(0,v.y,1,v.y)}
+    if(plan.composition==='center'||plan.composition==='symmetry'){line(.5,0,.5,1);line(0,.5,1,.5)}
+    ctx.stroke();
+    // 수평이 맞으면 초록 테두리
+    if(tilt.roll!==null&&Math.abs(tilt.roll)<2){ctx.strokeStyle='#38e06a';ctx.lineWidth=4;ctx.strokeRect(X(0)+2,Y(0)+2,c.s*w-4,c.s*h-4)}
+    ctx.strokeStyle='#ff9f43';ctx.lineWidth=1.5;ctx.beginPath();
+    if(plan.composition==='circle') ctx.ellipse(X(.5),Y(.5),c.s*w*.42,c.s*w*.42,0,0,7);
+    if(plan.composition==='diagonal'){ctx.moveTo(X(0),Y(1));ctx.lineTo(X(1),Y(0))}
+    ctx.stroke();
+    for(const i of plan.items){
+      ctx.strokeStyle='#ffe14d';ctx.lineWidth=2;ctx.strokeRect(X(i.x),Y(i.y),i.w*c.s*w,i.h*c.s*h);
+      ctx.font='bold 12px system-ui';ctx.fillStyle='#ffe14d';ctx.fillRect(X(i.x),Y(i.y),ctx.measureText(i.name).width+10,18);
+      ctx.fillStyle='#000';ctx.textBaseline='middle';ctx.fillText(i.name,X(i.x)+5,Y(i.y)+9);
+    }
+  }
+  // 수평선 표시 (센서를 켠 경우, 3도 넘게 기울면 노란색)
+  if(mode==='camera'&&tilt.roll!==null){
+    ctx.save();ctx.translate(w/2,h/2);ctx.rotate(tilt.roll*Math.PI/180);
+    ctx.strokeStyle=Math.abs(tilt.roll)>3?'#ffe14d':'#38e06a';ctx.lineWidth=2;ctx.beginPath();
+    ctx.moveTo(-60,0);ctx.lineTo(-24,0);ctx.moveTo(24,0);ctx.lineTo(60,0);ctx.stroke();ctx.restore();
+  }
+}
+let lastTrack=0;
+function loop(t){
+  if(mode==='camera'&&(phase==='analyzing'||phase==='align')&&prev&&t-lastTrack>60){
+    lastTrack=t; const now=gray(), s=shift(prev,now);
+    // 기준 화면과 비교하고, 많이 움직였을 때만 기준을 바꿔 오차가 쌓이지 않게 함
+    offset={x:base.x+s.x,y:base.y+s.y};
+    if(Math.abs(s.x)>5/72||Math.abs(s.y)>5/96){prev=now;base={...offset}}
+  }
+  draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ---------- 카메라 / 사진 ----------
+function ready(m){
+  mode=m; const [W,H]=size(source()); $('stage').style.aspectRatio=W+'/'+H;
+  video.hidden=m!=='camera'; photo.hidden=m!=='photo'; $('empty').hidden=true;
+  $('shot').disabled=m!=='camera'; reset();
+}
+$('cam').onclick=async()=>{
+  try{
+    video.srcObject?.getTracks().forEach(t=>t.stop());
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:960}}});
+    await video.play(); ready('camera');
+  }catch(e){$('empty').hidden=false;$('empty').textContent='여기서는 카메라를 쓸 수 없어요. 폰의 Chrome·Safari에서 이 링크를 열거나, 사진을 불러오세요'}
+};
+$('file').onchange=e=>{
+  const f=e.target.files[0]; if(!f) return;
+  video.srcObject?.getTracks().forEach(t=>t.stop()); reset(); mode=null;
+  photo.onload=()=>{ready('photo');start()};
+  photo.src=URL.createObjectURL(f); e.target.value='';
+};
+const FILTERS={'원본':'none','빈티지':'sepia(.3) contrast(1.05) saturate(.85)','따뜻하게':'sepia(.2) saturate(1.3) brightness(1.04)','선명하게':'contrast(1.18) saturate(1.3)','흑백':'grayscale(1) contrast(1.1)'};
+$('shot').onclick=()=>{
+  const raw=grab(2000); let filter='원본', out=raw;
+  const el=(tag,text)=>{const e=document.createElement(tag);if(text)e.textContent=text;return e};
+  const img=el('img'); img.alt='촬영한 사진';
+  const info=el('dl'), filters=el('div'); filters.className='f';
+  const save=el('button','저장하기'), note=el('span');
+  const comp=plan?plan.title:'자유 구도', angle=tilt.pitch!==null?angleName(tilt.pitch):plan?angleName(plan.pitch)+' (권장)':'-';
+  function render(){
+    out=document.createElement('canvas'); out.width=raw.width; out.height=raw.height;
+    const x=out.getContext('2d'); x.filter=FILTERS[filter]; x.drawImage(raw,0,0);
+    img.src=out.toDataURL('image/jpeg',.92);
+    info.replaceChildren(...[['구도',comp],['앵글',angle],['필터',filter]].map(([k,v])=>{const d=el('div');d.append(el('dt',k),el('dd',v));return d}));
+    for(const btn of filters.children) btn.setAttribute('aria-pressed',btn.textContent===filter);
+  }
+  for(const name in FILTERS){const btn=el('button',name);btn.onclick=()=>{filter=name;render()};filters.append(btn)}
+  save.onclick=async()=>{
+    try{
+      const blob=await new Promise(r=>out.toBlob(r,'image/jpeg',.92)), name='AIFRAME_'+Date.now()+'.jpg';
+      if(window.claude){const d=await window.claude.use('downloads'); if(!d){note.textContent='사진을 길게 눌러 저장하세요';return} await d.save({filename:name,data:blob})}
+      else{const a=el('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+      note.textContent='저장했어요';
+    }catch(e){note.textContent='저장되지 않았어요. 사진을 길게 눌러보세요'}
+  };
+  $('saved').replaceChildren(img,info,filters,save,note); render(); $('saved').hidden=false;
+  $('saved').scrollIntoView({behavior:'smooth'});
+};
+
+// ---------- 수평 센서 ----------
+const ios=/iPhone|iPad|iPod/.test(navigator.userAgent); let g=[0,0,0];
+function onMotion(e){
+  const a=e.accelerationIncludingGravity; if(!a||a.x===null) return;
+  [a.x,a.y,a.z].forEach((v,i)=>g[i]+=((ios?-v:v)-g[i])*.15);
+  const [x,y,z]=g,total=Math.hypot(x,y,z); if(total<1) return;
+  tilt={roll:Math.hypot(x,y)>total*.45&&Math.abs(Math.atan2(x,y))<Math.PI/4?Math.atan2(x,y)*180/Math.PI:null,
+        pitch:Math.asin(Math.max(-1,Math.min(1,z/total)))*180/Math.PI};
+  $('level').textContent='수평 ✓';
+}
+$('level').onclick=async()=>{
+  try{
+    if(window.DeviceMotionEvent?.requestPermission&&await DeviceMotionEvent.requestPermission()!=='granted') throw 0;
+    const p=await window.claude?.use('permissions'); if(p) await p.request(['motion']);
+    addEventListener('devicemotion',onMotion);
+    setTimeout(()=>{if(tilt.pitch===null)$('level').textContent='센서 불가'},1500);
+  }catch(e){$('level').textContent='센서 불가'}
+};
+</script></body></html>
