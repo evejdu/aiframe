@@ -186,7 +186,9 @@ $('ev0').onclick=()=>{$('ev').value=0;$('ev').oninput()};
 // ---------- 고화질 촬영 ----------
 async function shootFull(){
   try{
-    const blob=await Promise.race([new ImageCapture(track()).takePhoto(),new Promise((_,no)=>setTimeout(()=>no('timeout'),4000))]);
+    const camera=new ImageCapture(track());
+    const caps=await camera.getPhotoCapabilities().catch(()=>null), max=caps?.imageWidth?.max;
+    const blob=await Promise.race([camera.takePhoto(max?{imageWidth:Math.min(max,4032)}:{}),new Promise((_,no)=>setTimeout(()=>no('timeout'),4000))]);
     const bmp=await createImageBitmap(blob,{imageOrientation:'from-image'});
     const vr=video.videoWidth/video.videoHeight;
     if((bmp.width>bmp.height)!==(vr>1)||bmp.width<video.videoWidth) throw 0;
@@ -196,7 +198,11 @@ async function shootFull(){
     c.width=Math.round(cw*k); c.height=Math.round(ch*k);
     c.getContext('2d').drawImage(bmp,(bmp.width-cw)/2,(bmp.height-ch)/2,cw,ch,0,0,c.width,c.height);
     bmp.close(); return c;
-  }catch(e){console.warn('takePhoto',e); return grab(4000)}
+  }catch(e){ // 사진 촬영 기능이 없는 폰: 찍는 순간만 해상도를 올림
+    console.warn('takePhoto',e);
+    const size=(w,h)=>track().applyConstraints({width:{ideal:w},height:{ideal:h}}).then(()=>wait(500)).catch(()=>{});
+    await size(2560,1920); const c=grab(4000); size(1280,960); return c;
+  }
 }
 
 // ---------- 빛 분석 ----------
@@ -228,9 +234,9 @@ function checkLight(){
 // ---------- 코치: 대상이 어디에 있고, 폰을 어디로 움직일지 알려주기 ----------
 const OPPOSITE={left:'right',right:'left',up:'down',down:'up',closer:'back',back:'closer',tiltUp:'tiltDown',tiltDown:'tiltUp',cw:'ccw',ccw:'cw'};
 const ICON={left:'⬅',right:'➡',up:'⬆',down:'⬇',closer:'🔍',back:'↔',tiltUp:'⤴',tiltDown:'⤵',cw:'↻',ccw:'↺',tap:'👆',good:'✓'};
-let live=null, shownAt=0, waiting='', waitCount=0, lastArrow={}, liveBusy=false;
+let live=null, shownAt=0, waiting='', waitCount=0, lastArrow={}, liveBusy=false, nextDetect=0;
 let subject=null, tapped=null, misses=0; // subject: 지금 대상 위치(화면 비율)
-function resetLive(){live=null;shownAt=0;waiting='';waitCount=0;lastArrow={};subject=null;tapped=null;misses=0}
+function resetLive(){live=null;shownAt=0;waiting='';waitCount=0;lastArrow={};nextDetect=0;shown=null;subject=null;tapped=null;misses=0}
 const msg=(main,sub,arrow=null,good=false)=>({main,sub,arrow,good,text:main});
 const coaching=()=>mode==='camera'&&((phase==='idle'&&opt.live)||phase==='guide');
 const nearest=(v,list)=>list.reduce((a,b)=>Math.abs(v-b)<Math.abs(v-a)?b:a);
@@ -263,7 +269,7 @@ function liveAdvice(){
     const what=phase==='guide'&&plan.composition==='radial'&&!manual?'길 끝(선이 모이는 곳)':manual?.n.includes('수평선')?'수평선':'찍고 싶은 대상';
     return msg(what+'을 손가락으로 눌러요','누르면 어디로 옮길지 알려드려요','tap');
   }
-  const t=target(subject), dx=subject.cx-t.x, dy=subject.cy-t.y, lim=live&&live.arrow?.06:.09;
+  const t=target(subject), dx=subject.cx-t.x, dy=subject.cy-t.y, lim=live?.good?.16:live?.arrow?.08:.12;
   const name=t.word||'대상';
   const amount=d=>Math.abs(d)>.22?'많이':'조금';
   if(Math.abs(dx)>lim&&Math.abs(dx)>=Math.abs(dy))
@@ -278,23 +284,25 @@ function liveAdvice(){
   return msg('좋아요! 지금 찍으세요','아래 흰 버튼을 누르세요',null,true);
 }
 function settle(next,now){
-  if(next.arrow&&next.arrow!=='tap'&&now-(lastArrow[OPPOSITE[next.arrow]]??-1e9)<2500) return;
+  if(next.arrow&&next.arrow!=='tap'&&now-(lastArrow[OPPOSITE[next.arrow]]??-1e9)<5000) return;
   if(!live||next.arrow==='tap'||live.arrow==='tap'){live=next;shownAt=now}
-  else if(next.text===live.text){live=next;waiting=''}
-  else{waitCount=next.text===waiting?waitCount+1:1; waiting=next.text;
-    if(waitCount>=2&&now-shownAt>800){live=next;shownAt=now;waiting=''}}
+  else if(next.arrow===live.arrow){waiting=''} // 같은 방향이면 글자를 바꾸지 않음
+  else{const key=next.arrow||'good'; waitCount=key===waiting?waitCount+1:1; waiting=key;
+    if(waitCount>=2&&now-shownAt>2500){live=next;shownAt=now;waiting=''}}
   if(live.arrow) lastArrow[live.arrow]=now;
 }
 async function liveStep(){
   if(liveBusy||!coaching()) return;
   if(tapped){settle(liveAdvice(),performance.now());return}
+  if(performance.now()<nextDetect) return;
   liveBusy=true; const me=run, was=phase;
   try{
-    const det=await loadDetector(), frame=grab(480);
+    const det=await loadDetector(), frame=grab(320), began=performance.now();
     if(me!==run||phase!==was||tapped) return;
     const all=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
       .map(d=>{const b=d.boundingBox,o={x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height};o.cx=o.x+o.w/2;o.cy=o.y+o.h/2;return o});
     // 직전에 보던 대상을 계속 따라가고, 처음에는 가장 큰 것을 고른다
+    nextDetect=performance.now()+Math.max(1000,(performance.now()-began)*5);
     const far=o=>subject?Math.hypot(o.cx-subject.cx,o.cy-subject.cy):-o.w*o.h;
     const found=all.sort((a,b)=>far(a)-far(b))[0];
     const radial=phase==='guide'&&!manual&&plan.composition==='radial';
@@ -328,10 +336,10 @@ function follow(){
     const q=patch(g,px,py); let e=0; for(let i=0;i<q.length;i++) e+=Math.abs(q[i]-tapped.p[i]); e=e/q.length+(Math.abs(dx)+Math.abs(dy))*.05;
     if(e<best.e) best={e,px,py};
   }
-  if(best.e>28){ if(++tapped.lost>8){tapped=null;subject=null} return }
+  if(best.e>28){ if(++tapped.lost>5){tapped=null;subject=null} return }
   tapped.lost=0; tapped.px=best.px; tapped.py=best.py; subject={cx:best.px/TW,cy:best.py/TH};
 }
-setInterval(follow,120);
+setInterval(follow,220);
 $('stage').addEventListener('pointerdown',e=>{
   if(!coaching()||e.target.closest('button')) return;
   const r=$('stage').getBoundingClientRect(), [W,H]=size(source()), k=Math.min(r.width/W,r.height/H);
@@ -353,11 +361,14 @@ function showCoach(word){
   if($('cMain').textContent!==m.main){$('cMain').textContent=m.main}
   $('cSub').textContent=m.sub||''; $('coach').className=m.good?'good':'';
 }
+let shown=null;
 // 대상 위치, 놓을 자리, 둘 사이 점선, 움직일 방향 화살표
 function drawCoach(w,h){
   if(opt.guide&&subject){
-    const t=target(subject), sx=subject.cx*w, sy=subject.cy*h, tx=t.x*w, ty=t.y*h, good=live?.good;
-    ctx.save(); ctx.shadowColor='#000'; ctx.shadowBlur=4;
+    if(!shown||Math.hypot(subject.cx-shown.x,subject.cy-shown.y)>.35) shown={x:subject.cx,y:subject.cy};
+    shown.x+=(subject.cx-shown.x)*.15; shown.y+=(subject.cy-shown.y)*.15;
+    const t=target(subject), sx=shown.x*w, sy=shown.y*h, tx=t.x*w, ty=t.y*h, good=live?.good;
+    ctx.save();
     ctx.setLineDash([7,6]); ctx.lineWidth=3; ctx.strokeStyle='#fff';
     if(!good){ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(tx,ty);ctx.stroke()}
     ctx.strokeStyle='#38e06a'; ctx.beginPath();ctx.arc(tx,ty,30,0,7);ctx.stroke(); ctx.setLineDash([]);
@@ -375,18 +386,18 @@ function alignAdvice(dx,dy){
   const now=performance.now(), sub='초록 점을 가운데 원에 넣어요';
   const next=Math.abs(dx)>=Math.abs(dy)?(dx>0?msg('폰을 오른쪽으로',sub,'right'):msg('폰을 왼쪽으로',sub,'left'))
                                       :(dy>0?msg('폰을 아래로',sub,'down'):msg('폰을 위로',sub,'up'));
-  if(!alignWord||(next.text!==alignWord.text&&now-alignAt>1000)){alignWord=next;alignAt=now}
+  if(!alignWord||(next.text!==alignWord.text&&now-alignAt>2500)){alignWord=next;alignAt=now}
   return alignWord;
 }
 function arrow(type,w,h){
   if(!opt.arrow) return;
   const pos={left:['⬅',34,h/2,-1,0],right:['➡',w-34,h/2,1,0],up:['⬆',w/2,104,0,-1],down:['⬇',w/2,h-170,0,1]}[type];
   if(!pos) return;
-  const [g,x,y,ax,ay]=pos, move=Math.sin(performance.now()/180)*6;
-  ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 54px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.shadowColor='#000';ctx.shadowBlur=8;
-  ctx.fillText(g,x+ax*move,y+ay*move); ctx.restore();
+  const [g,x,y]=pos;
+  ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 54px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=4;ctx.strokeStyle='#000';ctx.strokeText(g,x,y);
+  ctx.fillText(g,x,y); ctx.restore();
 }
-setInterval(()=>{if(mode==='camera') checkLight(); else $('light').hidden=true; liveStep().then(()=>{if(phase!=='align')showCoach()}); if(phase!=='align')showCoach()},350);
+setInterval(()=>{if(mode==='camera') checkLight(); else $('light').hidden=true; liveStep().then(()=>{if(phase!=='align')showCoach()}); if(phase!=='align')showCoach()},500);
 
 // ---------- 분석 ----------
 const PROMPT=pitch=>`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
@@ -596,15 +607,15 @@ function draw(){
     ctx.moveTo(-60,0);ctx.lineTo(-24,0);ctx.moveTo(24,0);ctx.lineTo(60,0);ctx.stroke();ctx.restore();
   }
 }
-let lastTrack=0;
+let lastTrack=0, lastDraw=0;
 function loop(t){
-  if(mode==='camera'&&(phase==='analyzing'||phase==='align')&&prev&&t-lastTrack>60){
+  if(mode==='camera'&&(phase==='analyzing'||phase==='align')&&prev&&t-lastTrack>100){
     lastTrack=t; const now=gray(), s=shift(prev,now);
     // 기준 화면과 비교하고, 많이 움직였을 때만 기준을 바꿔 오차가 쌓이지 않게 함
     offset={x:base.x+s.x,y:base.y+s.y};
     if(Math.abs(s.x)>5/72||Math.abs(s.y)>5/96){prev=now;base={...offset}}
   }
-  draw(); requestAnimationFrame(loop);
+  if(t-lastDraw>32){lastDraw=t;draw()} requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
@@ -618,7 +629,7 @@ $('cam').onclick=async()=>{
   if(tilt.pitch===null) $('level').onclick();
   try{
     video.srcObject?.getTracks().forEach(t=>t.stop());
-    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:2560},height:{ideal:1920}}});
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:960}}});
     await video.play(); ready('camera'); setupBright();
     track().applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
   }catch(e){$('empty').hidden=false;$('empty').textContent='여기서는 카메라를 쓸 수 없어요. 폰의 Chrome·Safari에서 이 링크를 열거나, 사진을 불러오세요'}
