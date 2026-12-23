@@ -27,11 +27,7 @@ button:disabled{opacity:.4}
 #saved dl{display:flex;width:100%;text-align:center}#saved dl div{flex:1}#saved dt{font-size:10px;color:#888}#saved dd{font-size:13px;font-weight:700;margin:0}
 #saved .f{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}#saved button[aria-pressed=true]{background:#38e06a;color:#000}
 #light{top:56px;left:8px;transform:none;max-width:62%;background:#5a3d00e6;text-align:left}
-#coach{position:absolute;left:8px;right:8px;bottom:8px;display:flex;align-items:center;gap:10px;background:#000d;border:2px solid #ffe14d;border-radius:14px;padding:10px 12px;pointer-events:none}
-#coach.good{border-color:#38e06a;background:#063d1ae6}
-#cIcon{font-size:38px;line-height:1;color:#ffe14d;min-width:42px;text-align:center}#coach.good #cIcon{color:#38e06a}
-#stage:has(#cancel:not([hidden])) #coach{bottom:56px}
-#cMain{word-break:keep-all;display:block;font-size:19px;line-height:1.3}#cSub{display:block;font-size:13px;color:#ddd}
+#live{width:100%;max-width:440px;min-height:42px;background:#222;border-radius:21px;padding:10px 16px;text-align:center}
 #settings{flex-direction:column;align-items:stretch;background:#181818;border-radius:14px;padding:12px 16px}
 #settings label{display:flex;justify-content:space-between;padding:7px 0}#settings input{width:20px;height:20px}
 #catalog{grid-template-columns:repeat(4,1fr);display:grid;width:100%;max-width:440px;gap:8px}
@@ -39,6 +35,12 @@ button:disabled{opacity:.4}
 #catalog canvas{width:54px;height:72px;background:#333;border-radius:4px}
 #catalog button[aria-pressed=true]{border-color:#38e06a;color:#38e06a}
 #bright{width:100%;max-width:440px;display:flex;gap:10px;align-items:center;font-size:13px}#bright input{flex:1}
+#genres{position:fixed;inset:0;max-width:460px;margin:0 auto;background:#000f;z-index:5;overflow:auto;padding:16px 14px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;align-content:start}
+#genres b{grid-column:1/-1;text-align:center;font-size:17px}
+#genres button{border-radius:12px;padding:10px 2px;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:3px}
+#genres button span{font-size:26px}
+#genres .wide{grid-column:1/-1;flex-direction:row;justify-content:center}
+#recipes{flex-wrap:wrap}#recipes button[aria-pressed=true]{background:#ffe14d;color:#000}
 #zoom{background:#38e06a;color:#000;border:0;font-weight:700}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aaa}
 #shot{width:70px;height:70px;border-radius:50%;background:#fff;border:6px solid #000;outline:4px solid #fff;padding:0}
@@ -62,10 +64,12 @@ small{color:#888;text-align:center;max-width:440px}
   <div id="count" class="pill" hidden></div>
   <div id="comp" hidden></div>
   <div id="light" class="pill" role="status" hidden></div>
-  <div id="coach" role="status" hidden><span id="cIcon"></span><span><b id="cMain"></b><span id="cSub"></span></span></div>
+  <div id="genres" hidden></div>
   <div id="zoomrow"><button id="zoom" hidden></button><button id="cancel" aria-label="가이드 닫기" hidden>✕</button></div>
 </div>
+<div id="live" role="status" hidden></div>
 <div id="bright" hidden><span>밝기</span><input id="ev" type="range" min="-1" max="1" step="0.1" value="0" aria-label="밝기 조절"><button id="ev0">0</button></div>
+<div id="recipes" class="row" hidden></div>
 <div id="tip" hidden><b>총평</b><span id="summary"></span><div id="angle"></div></div>
 <div class="row">
   <label class="btn">사진<input id="file" type="file" accept="image/*" hidden></label>
@@ -231,176 +235,154 @@ function checkLight(){
   $('light').textContent='☀ '+lightMsg; $('light').hidden=!(opt.light&&lightMsg);
 }
 
-// ---------- 코치: 대상이 어디에 있고, 폰을 어디로 움직일지 알려주기 ----------
-const OPPOSITE={left:'right',right:'left',up:'down',down:'up',closer:'back',back:'closer',tiltUp:'tiltDown',tiltDown:'tiltUp',cw:'ccw',ccw:'cw'};
-const ICON={left:'⬅',right:'➡',up:'⬆',down:'⬇',closer:'🔍',back:'↔',tiltUp:'⤴',tiltDown:'⤵',cw:'↻',ccw:'↺',tap:'👆',good:'✓'};
-let live=null, shownAt=0, waiting='', waitCount=0, lastArrow={}, liveBusy=false, nextDetect=0;
-let subject=null, tapped=null, misses=0; // subject: 지금 대상 위치(화면 비율)
-function resetLive(){live=null;shownAt=0;waiting='';waitCount=0;lastArrow={};nextDetect=0;shown=null;subject=null;tapped=null;misses=0}
-const msg=(main,sub,arrow=null,good=false)=>({main,sub,arrow,good,text:main});
-const coaching=()=>mode==='camera'&&((phase==='idle'&&opt.live)||phase==='guide');
-const nearest=(v,list)=>list.reduce((a,b)=>Math.abs(v-b)<Math.abs(v-a)?b:a);
-// 대상을 놓아야 할 곳
-function target(sub){
-  const cx=sub?sub.cx:.5, cy=sub?sub.cy:.5;
-  if(manual){
-    if(manual.n.includes('수평선')) return {x:cx,y:manual.at[1],word:'수평선'};
-    if(manual.n==='3분할'||manual.n==='황금비') return {x:nearest(cx,manual.at),y:nearest(cy,manual.at)};
-    if(manual.n.includes('1/3')||manual.n.includes('2/3')) return {x:manual.at[0],y:.55};
-    return {x:manual.at[0],y:manual.at[1]};
-  }
-  if(phase==='guide'){
-    const i=plan.items[0];
-    if(plan.composition==='radial') return {x:plan.vp.x,y:plan.vp.y,word:'길 끝'};
-    if(i&&i.w) return {x:i.x+i.w/2,y:i.y+i.h/2,w:i.w,h:i.h};
-    if(['center','symmetry','circle'].includes(plan.composition)) return {x:.5,y:.5};
-  }
-  return {x:nearest(cx,[1/3,.5,2/3]),y:nearest(cy,[1/3,.5,2/3])};
-}
-function liveAdvice(){
-  if(tilt.roll!==null&&Math.abs(tilt.roll)>(['cw','ccw'].includes(live?.arrow)?1.5:4))
-    return tilt.roll>0?msg('폰을 오른쪽으로 살짝 돌려요','수평이 기울었어요','cw'):msg('폰을 왼쪽으로 살짝 돌려요','수평이 기울었어요','ccw');
-  if(phase==='guide'&&tilt.pitch!==null){
-    const d=tilt.pitch-plan.pitch, lim=['tiltUp','tiltDown'].includes(live?.arrow)?10:16;
-    if(d>lim) return msg('폰 앞면을 세워 위쪽을 봐요',`카메라 각도를 ${Math.round(d/5)*5}° 올리세요`,'tiltUp');
-    if(d<-lim) return msg('폰을 숙여 아래를 봐요',`카메라 각도를 ${Math.round(-d/5)*5}° 내리세요`,'tiltDown');
-  }
-  if(!subject){
-    const what=phase==='guide'&&plan.composition==='radial'&&!manual?'길 끝(선이 모이는 곳)':manual?.n.includes('수평선')?'수평선':'찍고 싶은 대상';
-    return msg(what+'을 손가락으로 눌러요','누르면 어디로 옮길지 알려드려요','tap');
-  }
-  const t=target(subject), dx=subject.cx-t.x, dy=subject.cy-t.y, lim=live?.good?.16:live?.arrow?.08:.12;
-  const name=t.word||'대상';
-  const amount=d=>Math.abs(d)>.22?'많이':'조금';
-  if(Math.abs(dx)>lim&&Math.abs(dx)>=Math.abs(dy))
-    return dx<0?msg(`폰을 왼쪽으로 ${amount(dx)}`,`${name}이 초록 자리(오른쪽)로 가요`,'left'):msg(`폰을 오른쪽으로 ${amount(dx)}`,`${name}이 초록 자리(왼쪽)로 가요`,'right');
-  if(Math.abs(dy)>lim)
-    return dy<0?msg(`폰을 위로 ${amount(dy)}`,`${name}이 초록 자리(아래)로 가요`,'up'):msg(`폰을 아래로 ${amount(dy)}`,`${name}이 초록 자리(위)로 가요`,'down');
-  if(subject.w){
-    const now=Math.max(subject.w,subject.h), want=t.w?Math.max(t.w,t.h):0;
-    if(want?now<want*.65:now<.22) return msg('한 걸음 가까이 가요','대상이 작게 보여요','closer');
-    if(want?now>want*1.5:(now>.95&&subject.w>.9)) return msg('한 걸음 뒤로 가요','대상이 너무 크게 보여요','back');
-  }
-  return msg('좋아요! 지금 찍으세요','아래 흰 버튼을 누르세요',null,true);
+// ---------- 실시간 안내 (AI 가이드를 누르기 전) ----------
+const OPPOSITE={left:'right',right:'left',up:'down',down:'up',closer:'back',back:'closer'};
+let live=null, shownAt=0, waiting='', waitCount=0, lastArrow={}, smooth=null, liveBusy=false, nextDetect=0;
+function resetLive(){live=null;shownAt=0;waiting='';waitCount=0;lastArrow={};smooth=null}
+const msg=(text,arrow=null,good=false)=>({text,arrow,good});
+function liveAdvice(box){
+  if(tilt.roll!==null&&Math.abs(tilt.roll)>(live?.text.startsWith('수평')?1.5:4))
+    return msg(tilt.roll>0?'수평을 맞춰요. 오른쪽으로 살짝 돌려요':'수평을 맞춰요. 왼쪽으로 살짝 돌려요');
+  if(!box) return msg('찍고 싶은 대상을 비추거나 AI 가이드를 눌러요');
+  const size=Math.max(box.w,box.h);
+  if(size<.25) return msg('조금 가까이 가보세요','closer');
+  if(size>.95&&box.w>.9) return msg('조금 뒤로 물러나 보세요','back');
+  const tx=manual?manual.at[0]:[.33,.5,.67].reduce((a,b)=>Math.abs(box.cx-b)<Math.abs(box.cx-a)?b:a);
+  const dx=box.cx-tx, clipped=box.y<.03&&box.y+box.h>.97;
+  const dy=clipped?0:box.person?(box.y<.02?-.2:box.y>.4?box.y-.15:0):box.cy-.5;
+  const lim=live&&live.arrow?.06:.1;
+  if(Math.abs(dx)>lim&&Math.abs(dx)>=Math.abs(dy)) return dx<0?msg('카메라를 조금 왼쪽으로','left'):msg('카메라를 조금 오른쪽으로','right');
+  if(Math.abs(dy)>lim) return dy<0?msg('카메라를 조금 위로','up'):msg('카메라를 조금 아래로','down');
+  return msg('좋아요! 지금 찍어보세요',null,true);
 }
 function settle(next,now){
-  if(next.arrow&&next.arrow!=='tap'&&now-(lastArrow[OPPOSITE[next.arrow]]??-1e9)<5000) return;
-  if(!live||next.arrow==='tap'||live.arrow==='tap'){live=next;shownAt=now}
-  else if(next.arrow===live.arrow){waiting=''} // 같은 방향이면 글자를 바꾸지 않음
-  else{const key=next.arrow||'good'; waitCount=key===waiting?waitCount+1:1; waiting=key;
+  if(next.arrow&&now-(lastArrow[OPPOSITE[next.arrow]]??-1e9)<6000) next=msg('좋아요! 지금 찍어보세요',null,true);
+  if(!live){live=next;shownAt=now}
+  else if(next.text===live.text){waiting=''}
+  else{waitCount=next.text===waiting?waitCount+1:1; waiting=next.text;
     if(waitCount>=2&&now-shownAt>2500){live=next;shownAt=now;waiting=''}}
   if(live.arrow) lastArrow[live.arrow]=now;
 }
 async function liveStep(){
-  if(liveBusy||!coaching()) return;
-  if(tapped){settle(liveAdvice(),performance.now());return}
-  if(performance.now()<nextDetect) return;
-  liveBusy=true; const me=run, was=phase;
+  if(liveBusy||mode!=='camera'||phase!=='idle'||!opt.live||performance.now()<nextDetect) return;
+  liveBusy=true; const me=run;
   try{
     const det=await loadDetector(), frame=grab(320), began=performance.now();
-    if(me!==run||phase!==was||tapped) return;
-    const all=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
-      .map(d=>{const b=d.boundingBox,o={x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height};o.cx=o.x+o.w/2;o.cy=o.y+o.h/2;return o});
-    // 직전에 보던 대상을 계속 따라가고, 처음에는 가장 큰 것을 고른다
-    nextDetect=performance.now()+Math.max(1000,(performance.now()-began)*5);
-    const far=o=>subject?Math.hypot(o.cx-subject.cx,o.cy-subject.cy):-o.w*o.h;
-    const found=all.sort((a,b)=>far(a)-far(b))[0];
-    const radial=phase==='guide'&&!manual&&plan.composition==='radial';
-    if(found&&!radial&&!manual?.n.includes('수평선')){
-      if(subject&&far(found)<.3) for(const k of['x','y','w','h','cx','cy']) found[k]=subject[k]*.4+found[k]*.6;
-      subject=found; misses=0;
-    }else if(++misses>=3) subject=null;
-    settle(liveAdvice(),performance.now());
-  }catch(e){console.warn('live',e); settle(liveAdvice(),performance.now())}
+    if(me!==run||phase!=='idle') return;
+    const found=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
+      .map(d=>{const b=d.boundingBox;return{person:d.categories[0].categoryName==='person',x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height}})
+      .sort((a,b)=>b.w*b.h-a.w*a.h)[0]||null;
+    nextDetect=performance.now()+Math.max(900,(performance.now()-began)*5);
+    if(found&&smooth&&Math.hypot(found.x-smooth.x,found.y-smooth.y)<.3) for(const k of['x','y','w','h']) found[k]=smooth[k]*.6+found[k]*.4;
+    smooth=found; if(found){found.cx=found.x+found.w/2;found.cy=found.y+found.h/2}
+    settle(liveAdvice(found),performance.now());
+  }catch(e){console.warn('live',e); live=msg('실시간 인식을 쓸 수 없어요. AI 가이드를 눌러보세요')}
   finally{liveBusy=false}
-}
-// 손가락으로 누른 곳을 화면 무늬로 따라가기
-const TW=96, TH=128, R=7;
-function view(){
-  const s=source(), [W,H]=size(s), c=document.createElement('canvas'); c.width=TW; c.height=TH;
-  const x=c.getContext('2d',{willReadFrequently:true}); x.drawImage(s,(W-W/zoomed)/2,(H-H/zoomed)/2,W/zoomed,H/zoomed,0,0,TW,TH);
-  const d=x.getImageData(0,0,TW,TH).data, g=new Float32Array(TW*TH);
-  for(let i=0;i<g.length;i++) g[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1;
-  return g;
-}
-function patch(g,px,py){
-  const p=[]; let sum=0;
-  for(let y=-R;y<=R;y++)for(let x=-R;x<=R;x++){const v=g[Math.max(0,Math.min(TH-1,py+y))*TW+Math.max(0,Math.min(TW-1,px+x))];p.push(v);sum+=v}
-  return p.map(v=>v-sum/p.length);
-}
-function follow(){
-  if(!tapped||(!coaching()&&phase!=='analyzing'&&phase!=='align')) return;
-  const g=view(); let best={e:1e9};
-  for(let dy=-12;dy<=12;dy++)for(let dx=-12;dx<=12;dx++){
-    const px=tapped.px+dx, py=tapped.py+dy; if(px<0||py<0||px>=TW||py>=TH) continue;
-    const q=patch(g,px,py); let e=0; for(let i=0;i<q.length;i++) e+=Math.abs(q[i]-tapped.p[i]); e=e/q.length+(Math.abs(dx)+Math.abs(dy))*.05;
-    if(e<best.e) best={e,px,py};
-  }
-  if(best.e>28){ if(++tapped.lost>5){tapped=null;subject=null} return }
-  tapped.lost=0; tapped.px=best.px; tapped.py=best.py; subject={cx:best.px/TW,cy:best.py/TH};
-}
-setInterval(follow,220);
-$('stage').addEventListener('pointerdown',e=>{
-  if(!coaching()||e.target.closest('button')) return;
-  const r=$('stage').getBoundingClientRect(), [W,H]=size(source()), k=Math.min(r.width/W,r.height/H);
-  const u=(e.clientX-r.left-(r.width-W*k)/2)/(W*k), v=(e.clientY-r.top-(r.height-H*k)/2)/(H*k);
-  if(u<0||u>1||v<0||v>1) return;
-  pick(u,v); showCoach();
-});
-function pick(u,v){
-  const px=Math.round(u*(TW-1)), py=Math.round(v*(TH-1));
-  resetLive(); tapped={px,py,p:patch(view(),px,py),lost:0}; subject={cx:u,cy:v};
-  settle(liveAdvice(),performance.now());
-}
-function showCoach(word){
-  let m=null;
-  if(coaching()) m=live; else if(phase==='align') m=word||null;
-  const on=!!m&&opt.text; $('coach').hidden=!on; if(!on) return;
-  $('cIcon').textContent=m.good?ICON.good:ICON[m.arrow]||'';
-  $('cIcon').hidden=!opt.arrow&&!m.good;
-  if($('cMain').textContent!==m.main){$('cMain').textContent=m.main}
-  $('cSub').textContent=m.sub||''; $('coach').className=m.good?'good':'';
-}
-let shown=null;
-// 대상 위치, 놓을 자리, 둘 사이 점선, 움직일 방향 화살표
-function drawCoach(w,h){
-  if(opt.guide&&subject){
-    if(!shown||Math.hypot(subject.cx-shown.x,subject.cy-shown.y)>.35) shown={x:subject.cx,y:subject.cy};
-    shown.x+=(subject.cx-shown.x)*.15; shown.y+=(subject.cy-shown.y)*.15;
-    const t=target(subject), sx=shown.x*w, sy=shown.y*h, tx=t.x*w, ty=t.y*h, good=live?.good;
-    ctx.save();
-    ctx.setLineDash([7,6]); ctx.lineWidth=3; ctx.strokeStyle='#fff';
-    if(!good){ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(tx,ty);ctx.stroke()}
-    ctx.strokeStyle='#38e06a'; ctx.beginPath();ctx.arc(tx,ty,30,0,7);ctx.stroke(); ctx.setLineDash([]);
-    ctx.strokeStyle='#ffe14d'; ctx.beginPath();ctx.arc(sx,sy,14,0,7);ctx.stroke();
-    ctx.font='bold 13px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillStyle='#38e06a';ctx.fillText('여기로',tx,ty-42);
-    if(!good){ctx.fillStyle='#ffe14d';ctx.fillText(t.word||'대상',sx,sy+27)}
-    ctx.restore();
-  }
-  arrow(live?.arrow,w,h);
 }
 // 초록 점을 맞추는 동안의 짧은 문구
 let alignWord=null, alignAt=0;
 function alignAdvice(dx,dy){
-  const now=performance.now(), sub='초록 점을 가운데 원에 넣어요';
-  const next=Math.abs(dx)>=Math.abs(dy)?(dx>0?msg('폰을 오른쪽으로',sub,'right'):msg('폰을 왼쪽으로',sub,'left'))
-                                      :(dy>0?msg('폰을 아래로',sub,'down'):msg('폰을 위로',sub,'up'));
+  const now=performance.now();
+  const next=Math.abs(dx)>=Math.abs(dy)?(dx>0?msg('카메라를 조금 오른쪽으로','right'):msg('카메라를 조금 왼쪽으로','left'))
+                                      :(dy>0?msg('카메라를 조금 아래로','down'):msg('카메라를 조금 위로','up'));
   if(!alignWord||(next.text!==alignWord.text&&now-alignAt>2500)){alignWord=next;alignAt=now}
   return alignWord;
 }
 function arrow(type,w,h){
-  if(!opt.arrow) return;
-  const pos={left:['⬅',34,h/2,-1,0],right:['➡',w-34,h/2,1,0],up:['⬆',w/2,104,0,-1],down:['⬇',w/2,h-170,0,1]}[type];
-  if(!pos) return;
-  const [g,x,y]=pos;
-  ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 54px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=4;ctx.strokeStyle='#000';ctx.strokeText(g,x,y);
-  ctx.fillText(g,x,y); ctx.restore();
+  if(!opt.arrow||!type) return;
+  const pos={left:['←',30,h/2],right:['→',w-30,h/2],up:['↑',w/2,104],down:['↓',w/2,h-64]}[type];
+  ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 46px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+  if(pos) ctx.fillText(...pos);
+  else{const g=type==='closer'?['↖','↗','↙','↘']:['↘','↙','↗','↖'];[[34,110],[w-34,110],[34,h-70],[w-34,h-70]].forEach((q,i)=>ctx.fillText(g[i],...q))}
+  ctx.restore();
 }
-setInterval(()=>{if(mode==='camera') checkLight(); else $('light').hidden=true; liveStep().then(()=>{if(phase!=='align')showCoach()}); if(phase!=='align')showCoach()},500);
+function showLive(){
+  const on=mode==='camera'&&phase==='idle'&&opt.live&&opt.text&&live;
+  const text=on?live.text:''; if($('live').textContent!==text) $('live').textContent=text;
+  $('live').hidden=!on; $('live').style.color=on&&live.good?'#7cf5c4':'#fff';
+}
+setInterval(()=>{if(mode==='camera') checkLight(); else $('light').hidden=true; liveStep().then(showLive); showLive()},500);
+
+// ---------- 사진 종류별 구도 ----------
+// p: 권장 카메라 각도(내려다보면 +), a: 각도 설명, t: 배치 방법, c: 화면에 그릴 선(l)·원(e)·상자(b)
+const h3=[[0,1/3,1,1/3],[0,2/3,1,2/3]], v3=[[1/3,0,1/3,1],[2/3,0,2/3,1]], cross=[[.5,0,.5,1],[0,.5,1,.5]];
+const R=(n,p,a,t,c)=>({n,p,a,t,c});
+const GENRES=[
+ {n:'음식',i:'🍜',r:[
+  R('45도 한 접시',45,'식탁에 앉아 보는 높이, 45도로 내려다봐요','주인공 접시를 원 안에 크게 담아요',{e:[.5,.55,.38]}),
+  R('위에서 상차림',90,'폰을 바닥과 나란히, 바로 위에서','큰 접시는 아래, 작은 그릇은 대각선 위에 놓아요',{b:[[.1,.45,.55,.4],[.58,.16,.32,.24]],l:[[0,1,1,0]]}),
+  R('정면 높이감',0,'접시와 같은 높이에서 옆모습을 봐요','햄버거·층이 있는 음식을 가운데에 세워요',{b:[[.2,.3,.6,.5]],l:[[0,.8,1,.8]]})]},
+ {n:'카페·디저트',i:'🍰',r:[
+  R('컵과 디저트 대각선',45,'45도로 살짝 내려다봐요','컵과 디저트를 대각선 두 자리에 놓아요',{b:[[.1,.5,.42,.34],[.52,.22,.36,.3]]}),
+  R('위에서 플랫레이',90,'바로 위에서 수평으로','소품을 셋 놓고 삼각형을 만들어요',{l:[[.5,.22,.15,.75],[.5,.22,.85,.75],[.15,.75,.85,.75]]}),
+  R('창가 여백',15,'컵보다 살짝 높게','컵은 아래 1/3에, 위는 창밖 배경에 양보해요',{b:[[.12,.55,.4,.34]],l:h3})]},
+ {n:'인물 상반신',i:'🙂',r:[
+  R('눈을 위 선에',0,'상대의 눈높이에 폰을 맞춰요','눈이 위쪽 가로선에 오게 해요',{l:[h3[0]],b:[[.24,.2,.52,.8]]}),
+  R('한쪽에 세우기',0,'눈높이에서','인물은 왼쪽 1/3, 바라보는 쪽은 비워요',{l:v3,b:[[.1,.2,.45,.8]]}),
+  R('살짝 위에서',12,'눈보다 약간 높게, 살짝 내려다봐요','얼굴을 가운데 위에 두면 갸름해 보여요',{e:[.5,.34,.24]})]},
+ {n:'전신',i:'🧍',r:[
+  R('길어 보이게',-10,'허리 높이로 낮춰 살짝 올려다봐요','발끝을 화면 맨 아래 가까이에, 머리 위는 여유를 둬요',{b:[[.3,.14,.4,.83]],l:[[0,.97,1,.97]]}),
+  R('풍경과 함께',0,'가슴~배 높이, 폰은 똑바로','사람은 오른쪽 1/3에 작게, 발은 아래 선 근처에',{l:v3,b:[[.55,.42,.24,.5]]}),
+  R('길 위 가운데',-5,'낮게 들고 정면으로','길이 모이는 곳 앞에 사람을 세워요',{l:[[0,1,.5,.45],[1,1,.5,.45]],b:[[.36,.3,.28,.62]]})]},
+ {n:'단체·친구',i:'👯',r:[
+  R('한 줄 가운데',0,'가슴 높이에서 정면','모두를 가운데 띠 안에, 양옆에 여유를 둬요',{b:[[.06,.28,.88,.6]]}),
+  R('삼각 배치',0,'가슴 높이에서','가운데 한 명은 높게, 양옆은 낮게',{l:[[.5,.2,.1,.8],[.5,.2,.9,.8],[.1,.8,.9,.8]]}),
+  R('위에서 모여',35,'팔을 들어 살짝 내려다봐요','얼굴들이 원 안에 모이게 해요',{e:[.5,.45,.42]})]},
+ {n:'풍경',i:'🏞️',wide:true,r:[
+  R('하늘 넓게',-5,'수평을 맞추고 살짝 위로','수평선을 아래 1/3 선에 맞춰요',{l:[h3[1]]}),
+  R('땅·바다 넓게',10,'수평을 맞추고 살짝 아래로','수평선을 위 1/3 선에 맞춰요',{l:[h3[0]]}),
+  R('길 따라가기',0,'허리~가슴 높이에서','길·강이 아래 구석에서 안쪽으로 들어가게 해요',{l:[[0,1,.55,.4],[1,1,.55,.4]]}),
+  R('앞 배경 액자',0,'나뭇가지나 창 뒤에서','앞의 물체를 테두리에 걸쳐 깊이를 만들어요',{b:[[.14,.14,.72,.72]]})]},
+ {n:'노을·바다',i:'🌅',wide:true,r:[
+  R('해를 3분할에',0,'수평을 꼭 맞춰요','해는 교차점, 수평선은 아래 선에. 밝기는 살짝 낮춰요',{l:[h3[1],v3[1]],e:[.667,.6,.08]}),
+  R('실루엣',-10,'낮은 곳에서 살짝 올려다봐요','사람을 노을 앞에 세우고 밝기를 낮춰요',{b:[[.18,.4,.24,.52]],l:[h3[1]]}),
+  R('물 반영 대칭',10,'물 가까이 낮게','수평선을 가운데 두고 위아래를 대칭으로',{l:[[0,.5,1,.5]]})]},
+ {n:'건물',i:'🏛️',wide:true,r:[
+  R('정면 대칭',0,'폰을 똑바로 세워 건물 정면에서','건물 중심을 가운데 선에 맞춰요',{l:cross,b:[[.15,.15,.7,.75]]}),
+  R('올려다보기',-40,'가까이에서 위로 올려다봐요','선들이 위 한 점으로 모이게 해요',{l:[[0,1,.5,.05],[1,1,.5,.05]]}),
+  R('모서리 입체',-10,'모서리 쪽에서 45도 돌아서','건물 모서리를 3분할 선에 세워 두 면을 담아요',{l:[v3[0],[1/3,.2,1,.45],[1/3,.85,1,.7]]})]},
+ {n:'거리·여행',i:'🚶',wide:true,r:[
+  R('소실점 골목',0,'폰을 세워 길 끝을 바라봐요','길 끝을 가운데에 둬요',{l:[[0,0,1,1],[1,0,0,1],cross[0],cross[1]]}),
+  R('간판·문 액자',0,'정면에서 똑바로','문이나 창틀 안에 주인공을 담아요',{b:[[.18,.14,.64,.74]]}),
+  R('걷는 사람 여백',0,'가슴 높이에서','걷는 방향 앞쪽을 넓게 비워요',{l:v3,b:[[.1,.45,.22,.45]]})]},
+ {n:'반려동물',i:'🐶',r:[
+  R('눈높이 맞추기',0,'앉거나 엎드려 동물 눈높이까지 낮춰요','눈을 위쪽 선에 맞춰요',{l:[h3[0]],e:[.5,.45,.3]}),
+  R('위에서 올려보는 눈',55,'위에서 내려다보며 눈을 맞춰요','얼굴을 크게 원 안에',{e:[.5,.45,.36]}),
+  R('노는 모습 여백',5,'낮게, 연속으로 여러 장','움직이는 앞쪽을 비워 두세요',{l:v3,b:[[.1,.4,.45,.45]]})]},
+ {n:'꽃·식물',i:'🌷',r:[
+  R('가까이 한 송이',10,'가까이 다가가 꽃과 비슷한 높이에서','꽃을 교차점에 크게, 배경은 단순하게',{l:[...v3,...h3],e:[.667,.333,.2]}),
+  R('위에서 꽃 가득',90,'바로 위에서','꽃 중심을 한가운데에',{e:[.5,.5,.4],l:cross}),
+  R('하늘 배경',-35,'아래에서 올려다봐요','꽃은 아래쪽, 위는 하늘로 비워요',{b:[[.2,.5,.6,.45]]})]},
+ {n:'제품·소품',i:'🎁',r:[
+  R('정면 가운데',0,'물건과 같은 높이에서','깨끗한 배경에 가운데로',{b:[[.22,.25,.56,.5]],l:cross}),
+  R('45도 입체',40,'살짝 내려다보고 모서리가 보이게','원 안에 담고 빛은 옆에서',{e:[.5,.52,.34]}),
+  R('여러 개 정리',90,'바로 위에서 수평으로','칸에 맞춰 간격을 같게 놓아요',{l:[...v3,...h3]})]},
+ {n:'야경',i:'🌃',wide:true,r:[
+  R('불빛 선 따라',0,'난간에 기대 폰을 고정해요','길의 불빛이 대각선으로 흐르게',{l:[[0,1,1,.3]]}),
+  R('도시 수평',5,'수평을 맞추고 숨을 참고 찍어요','건물 불빛은 아래 2/3, 하늘은 위 1/3',{l:[h3[0]]}),
+  R('네온 앞 인물',0,'눈높이에서','얼굴이 불빛을 받게 세우고 오른쪽에 둬요',{l:v3,b:[[.5,.25,.4,.75]]})]},
+];
+let genre=null, recipe=0;
+function applyRecipe(i){
+  recipe=i; const r=genre.r[i];
+  plan.title=r.n; plan.pitch=r.p; plan.angle=r.a; plan.summary=r.t+(plan.note?' · '+plan.note:'');
+}
+function showRecipes(){
+  const on=!!genre&&!!plan&&(phase==='guide'||phase==='frame'); $('recipes').hidden=!on; if(!on) return;
+  $('recipes').replaceChildren(...genre.r.map((r,i)=>{const b=document.createElement('button'); b.textContent=r.n; b.setAttribute('aria-pressed',i===recipe);
+    b.onclick=()=>{applyRecipe(i); if(manual) choose(null); hint(mode==='photo'?'초록 테두리가 추천 구도예요':r.t); showTip(); showRecipes()}; return b}));
+}
+function openGenres(){ $('genres').hidden=false; $('genres').scrollTop=0 }
+{
+  const make=(icon,name,g,cls='')=>{const b=document.createElement('button'), i=document.createElement('span'); i.textContent=icon; b.className=cls; b.append(i,name);
+    b.onclick=()=>{$('genres').hidden=true; genre=g; if(manual) choose(null); start()}; return b};
+  const title=document.createElement('b'); title.textContent='어떤 사진을 찍나요?';
+  const close=document.createElement('button'); close.textContent='닫기'; close.className='wide'; close.onclick=()=>{$('genres').hidden=true};
+  $('genres').append(title,make('✨','AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.i,g.n,g)),close);
+}
 
 // ---------- 분석 ----------
-const PROMPT=pitch=>`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
+const PROMPT=pitch=>(genre?`사용자는 '${genre.n}' 사진을 찍으려 해. 아래 구도 중 지금 화면에 가장 맞는 번호를 "recipe"(0부터)에 넣고, summary에는 그 구도로 찍는 구체적인 배치 조언을 써.\n${genre.r.map((r,i)=>i+': '+r.n+' - '+r.t).join('\n')}\n`:'')+`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
 더 좋은 사진이 되도록 (1) 어느 영역으로 확대해 잡을지 (2) 확대 후 주요 피사체가 각각 어디에 오면 좋은지 정해줘.
 ${pitch===null?'':`카메라는 현재 약 ${Math.round(pitch)}도 내려다보는 중(음수면 올려다봄).`}
 좌표는 0~1 비율, 왼쪽 위가 0,0. JSON만 답해:
@@ -481,7 +463,8 @@ async function ask(canvas){
     const sample=await window.claude?.use('sample');
     if(!sample) throw {code:'unavailable'};
     const blob=await new Promise(r=>canvas.toBlob(r,'image/jpeg',.85));
-    return {...clean(await sample.json(PROMPT(tilt.pitch),{images:blob,cache:false})),by:'Claude'};
+    const raw=await sample.json(PROMPT(tilt.pitch),{images:blob,cache:false});
+    return {...clean(raw),recipe:raw.recipe,by:'Claude'};
   }catch(e){
     console.warn('sample',e?.code||e);
     return {...await basic(canvas),by:e?.code==='rate_limited'?'간단 분석 (사용량 한도)':'간단 분석'};
@@ -493,7 +476,7 @@ function reset(){
   run++; phase='idle'; resetLive(); alignWord=null; plan=null; zoomed=1; alignedAt=0; if(manual){$('comp').textContent='▦ '+manual.n}
   video.style.transform=photo.style.transform='';
   for(const id of manual?['hint','count','tip','zoom','cancel']:['hint','count','tip','zoom','cancel','comp']) $(id).hidden=true;
-  $('status').textContent=''; $('coach').hidden=true; $('guide').disabled=!mode;
+  $('status').textContent=''; $('recipes').hidden=true; $('genres').hidden=true; $('guide').disabled=!mode;
 }
 function hint(text){$('hint').textContent=text;$('hint').hidden=!text}
 
@@ -509,8 +492,14 @@ async function start(){
   let p; try{p=await answer}catch(e){console.error(e); if(me===run){reset();hint('분석하지 못했어요. 다시 눌러주세요')} return}
   if(me!==run) return;
   plan=p; $('status').textContent=(p.scene?p.scene+' · ':'')+p.by;
+  if(genre){
+    if(genre.wide) plan.crop={x:0,y:0,s:1}; // 풍경·건물류는 넓게
+    plan.note=p.by==='Claude'?p.summary:''; plan.composition='recipe'; plan.items=[];
+    applyRecipe(Number.isInteger(+p.recipe)&&genre.r[+p.recipe]?+p.recipe:0);
+    $('status').textContent=genre.n+' · '+p.by;
+  }
   plan.zoom=Math.min(4,Math.round(10/plan.crop.s)/10);
-  if(mode==='photo'){phase='frame'; hint('초록 테두리가 추천 구도예요'); showTip(); return}
+  if(mode==='photo'){phase='frame'; hint('초록 테두리가 추천 구도예요'); showTip(); showRecipes(); return}
   phase='align';
 }
 
@@ -534,11 +523,10 @@ setInterval(()=>{if(phase==='guide')showAngle()},700);
 function enterGuide(){
   zoomed=plan.zoom>=1.15?plan.zoom:1;
   video.style.transform=`scale(${zoomed})`;
-  const keep=tapped&&subject; resetLive(); phase='guide';
-  if(keep){const u=(keep.cx-.5)*zoomed+.5, v=(keep.cy-.5)*zoomed+.5; if(u>0&&u<1&&v>0&&v<1) pick(u,v)} $('zoom').hidden=true; hint(''); showTip(); showCoach();
+  phase='guide'; $('zoom').hidden=true; hint(genre?genre.r[recipe].t:'노란 상자에 맞춰 배치하고 찍어보세요'); showTip(); showRecipes();
 }
 $('zoom').onclick=enterGuide;
-$('guide').onclick=start;
+$('guide').onclick=openGenres;
 $('cancel').onclick=reset;
 
 // ---------- 그리기 ----------
@@ -556,6 +544,10 @@ function draw(){
   const [W,H]=size(source()); if(!W) return;
   const k=Math.min(r.width/W,r.height/H), w=W*k, h=H*k; ctx.translate((r.width-w)/2,(r.height-h)/2);
 
+  if(phase==='idle'&&mode==='camera'&&opt.live&&live){
+    if(opt.guide&&smooth){ctx.strokeStyle='#ffffffaa';ctx.lineWidth=1.5;ctx.strokeRect(smooth.x*w,smooth.y*h,smooth.w*w,smooth.h*h)}
+    arrow(live.arrow,w,h);
+  }
   if(phase==='align'){
     const c=plan.crop, dx=c.x+c.s/2+offset.x, dy=c.y+c.s/2+offset.y;
     if(opt.guide) corners((c.x+offset.x)*w,(c.y+offset.y)*h,c.s*w,c.s*h);
@@ -569,8 +561,7 @@ function draw(){
     const done=alignedAt&&performance.now()-alignedAt>400;
     const word=ok?null:alignAdvice(dx-.5,dy-.5);
     if(word) arrow(word.arrow,w,h);
-    hint(done?'맞았어요 · 아래 버튼을 눌러주세요':!opt.text?'':ok?'좋아요, 그대로 멈춰요':'');
-    showCoach(done?null:word);
+    hint(done?'맞았어요 · 아래 버튼을 눌러주세요':!opt.text?'':ok?'좋아요, 그대로 멈춰요':'초록 점을 중앙에 · '+word.text);
     $('zoom').textContent=plan.zoom>=1.15?`${plan.zoom}x 확대`:'배치 보기';
     $('zoom').hidden=!done;
   }
@@ -592,14 +583,17 @@ function draw(){
     if(plan.composition==='circle') ctx.ellipse(X(.5),Y(.5),c.s*w*.42,c.s*w*.42,0,0,7);
     if(plan.composition==='diagonal'){ctx.moveTo(X(0),Y(1));ctx.lineTo(X(1),Y(0))}
     ctx.stroke();
-    for(const i of phase==='frame'?plan.items:[]){
+    for(const i of plan.items){
       ctx.strokeStyle='#ffe14d';ctx.lineWidth=2;ctx.strokeRect(X(i.x),Y(i.y),i.w*c.s*w,i.h*c.s*h);
       ctx.font='bold 12px system-ui';ctx.fillStyle='#ffe14d';ctx.fillRect(X(i.x),Y(i.y),ctx.measureText(i.name).width+10,18);
       ctx.fillStyle='#000';ctx.textBaseline='middle';ctx.fillText(i.name,X(i.x)+5,Y(i.y)+9);
     }
   }
+  if((phase==='guide'||phase==='frame')&&genre&&plan&&opt.guide&&!manual){
+    const c=phase==='frame'?plan.crop:{x:0,y:0,s:1};
+    ctx.save(); ctx.translate(c.x*w,c.y*h); drawComp(ctx,genre.r[recipe].c,c.s*w,c.s*h,2); ctx.restore();
+  }
   if(manual&&opt.guide&&phase!=='align') drawComp(ctx,manual,w,h,1.5);
-  if(coaching()) drawCoach(w,h);
   // 수평선 표시 (센서를 켠 경우, 3도 넘게 기울면 노란색)
   if(mode==='camera'&&tilt.roll!==null){
     ctx.save();ctx.translate(w/2,h/2);ctx.rotate(tilt.roll*Math.PI/180);
@@ -637,7 +631,7 @@ $('cam').onclick=async()=>{
 $('file').onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
   video.srcObject?.getTracks().forEach(t=>t.stop()); reset(); mode=null; $('bright').hidden=true;
-  photo.onload=()=>{ready('photo');start()};
+  photo.onload=()=>{ready('photo');openGenres()};
   photo.src=URL.createObjectURL(f); e.target.value='';
 };
 const FILTERS={'원본':'none','빈티지':'sepia(.3) contrast(1.05) saturate(.85)','따뜻하게':'sepia(.2) saturate(1.3) brightness(1.04)','선명하게':'contrast(1.18) saturate(1.3)','흑백':'grayscale(1) contrast(1.1)'};
