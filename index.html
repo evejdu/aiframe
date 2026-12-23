@@ -37,8 +37,7 @@ button:disabled{opacity:.4}
 #bright{width:100%;max-width:440px;display:flex;gap:10px;align-items:center;font-size:13px}#bright input{flex:1}
 #genres{position:fixed;inset:0;max-width:460px;margin:0 auto;background:#000f;z-index:5;overflow:auto;padding:16px 14px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;align-content:start}
 #genres b{grid-column:1/-1;text-align:center;font-size:17px}
-#genres button{border-radius:12px;padding:10px 2px;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:3px}
-#genres button span{font-size:26px}
+#genres button{border-radius:12px;padding:14px 6px;font-size:14px;display:flex;align-items:center;justify-content:center;text-align:center}
 #genres .wide{grid-column:1/-1;flex-direction:row;justify-content:center}
 #recipes{flex-wrap:wrap}#recipes button[aria-pressed=true]{background:#ffe14d;color:#000}
 #zoom{background:#38e06a;color:#000;border:0;font-weight:700}
@@ -374,11 +373,11 @@ function showRecipes(){
 }
 function openGenres(){ $('genres').hidden=false; $('genres').scrollTop=0 }
 {
-  const make=(icon,name,g,cls='')=>{const b=document.createElement('button'), i=document.createElement('span'); i.textContent=icon; b.className=cls; b.append(i,name);
+  const make=(name,g,cls='')=>{const b=document.createElement('button'); b.className=cls; b.textContent=name;
     b.onclick=()=>{$('genres').hidden=true; genre=g; if(manual) choose(null); start()}; return b};
   const title=document.createElement('b'); title.textContent='어떤 사진을 찍나요?';
   const close=document.createElement('button'); close.textContent='닫기'; close.className='wide'; close.onclick=()=>{$('genres').hidden=true};
-  $('genres').append(title,make('✨','AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.i,g.n,g)),close);
+  $('genres').append(title,make('AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.n,g)),close);
 }
 
 // ---------- 분석 ----------
