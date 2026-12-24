@@ -40,6 +40,8 @@ button:disabled{opacity:.4}
 #genres button{border-radius:12px;padding:14px 6px;font-size:14px;display:flex;align-items:center;justify-content:center;text-align:center}
 #genres .wide{grid-column:1/-1;flex-direction:row;justify-content:center}
 #recipes{flex-wrap:wrap}#recipes button[aria-pressed=true]{background:#ffe14d;color:#000}
+#kind{left:8px;top:96px;transform:none;background:#000c;color:#7cf5c4;font-weight:700}
+#genres button.hit{border:3px solid #38e06a;color:#38e06a}
 #zoom{background:#38e06a;color:#000;border:0;font-weight:700}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aaa}
 #shot{width:70px;height:70px;border-radius:50%;background:#fff;border:6px solid #000;outline:4px solid #fff;padding:0}
@@ -65,6 +67,7 @@ small{color:#888;text-align:center;max-width:440px}
   <div id="comp" hidden></div>
   <div id="light" class="pill" role="status" hidden></div>
   <div id="genres" hidden></div>
+  <div id="kind" class="pill" role="status" hidden></div>
   <div id="zoomrow"><button id="zoom" hidden></button><button id="cancel" aria-label="가이드 닫기" hidden>✕</button></div>
 </div>
 <div id="live" role="status" hidden></div>
@@ -154,7 +157,7 @@ function drawComp(x,c,w,h,width){
   x.strokeStyle='#ffe14d';for(const[a,b,d,e]of c.b||[]) x.strokeRect(a*w,b*h,d*w,e*h);
 }
 function choose(c){
-  manual=c; resetLive();
+  manual=c; resetLive(); resetCoach();
   [...$('catalog').children].forEach((btn,i)=>btn.setAttribute('aria-pressed',i===0?!c:COMPS[i-1]===c));
   $('pick').textContent=c?'구도: '+c.n:'구도 목록';
   $('catalog').hidden=true; $('pick').setAttribute('aria-expanded','false');
@@ -269,10 +272,11 @@ async function liveStep(){
   try{
     const det=await loadDetector(), frame=grab(320), began=performance.now();
     if(me!==run||phase!=='idle') return;
-    const found=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
+    let found=det.detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table')
       .map(d=>{const b=d.boundingBox;return{person:d.categories[0].categoryName==='person',x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height}})
       .sort((a,b)=>b.w*b.h-a.w*a.h)[0]||null;
     nextDetect=performance.now()+Math.max(900,(performance.now()-began)*5);
+    if(!found){const b=salient(frame); if(b) found={person:false,x:b.x,y:b.y,w:b.w,h:b.h}}
     if(found&&smooth&&Math.hypot(found.x-smooth.x,found.y-smooth.y)<.3) for(const k of['x','y','w','h']) found[k]=smooth[k]*.6+found[k]*.4;
     smooth=found; if(found){found.cx=found.x+found.w/2;found.cy=found.y+found.h/2}
     settle(liveAdvice(found),performance.now());
@@ -364,7 +368,7 @@ const GENRES=[
 ];
 let genre=null, recipe=0;
 function applyRecipe(i){
-  recipe=i; const r=genre.r[i];
+  recipe=i; resetCoach(); const r=genre.r[i];
   plan.title=r.n; plan.pitch=r.p; plan.angle=r.a; plan.summary=r.t+(plan.note?' · '+plan.note:'');
 }
 function showRecipes(){
@@ -372,7 +376,9 @@ function showRecipes(){
   $('recipes').replaceChildren(...genre.r.map((r,i)=>{const b=document.createElement('button'); b.textContent=r.n; b.setAttribute('aria-pressed',i===recipe);
     b.onclick=()=>{applyRecipe(i); if(manual) choose(null); hint(mode==='photo'?'초록 테두리가 추천 구도예요':r.t); showTip(); showRecipes()}; return b}));
 }
-function openGenres(){ $('genres').hidden=false; $('genres').scrollTop=0 }
+function openGenres(){
+  const title=$('genres').querySelector('b'); title.textContent=seenKind?`${seenKind.name} ${seenKind.pct}% 같아요. 어떤 사진을 찍나요?`:'어떤 사진을 찍나요?';
+  for(const btn of $('genres').querySelectorAll('button')) btn.classList.toggle('hit',!!seenKind&&btn.textContent.endsWith(seenKind.genre)); $('genres').hidden=false; $('genres').scrollTop=0 }
 {
   const make=(name,g,cls='')=>{const b=document.createElement('button'); b.className=cls; b.textContent=name;
     b.onclick=()=>{$('genres').hidden=true; genre=g; if(manual) choose(null); start()}; return b};
@@ -380,6 +386,160 @@ function openGenres(){ $('genres').hidden=false; $('genres').scrollTop=0 }
   const close=document.createElement('button'); close.textContent='닫기'; close.className='wide'; close.onclick=()=>{$('genres').hidden=true};
   $('genres').append(title,make('AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.n,g)),close);
 }
+
+// ---------- 대상 찾기: 물체 인식 + 수평선 · 밝은 점 · 눈에 띄는 부분 ----------
+function pixels(canvas,w,h){
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const x=c.getContext('2d',{willReadFrequently:true}); x.drawImage(canvas,0,0,w,h);
+  return x.getImageData(0,0,w,h).data;
+}
+// mask에서 가장 큰 덩어리의 상자
+function blob(mask,w,h){
+  const seen=new Uint8Array(w*h); let best=null;
+  for(let i=0;i<w*h;i++){
+    if(!mask[i]||seen[i]) continue;
+    const todo=[i]; seen[i]=1; let n=0,l=w,r=0,t=h,b=0;
+    while(todo.length){const j=todo.pop(), x=j%w, y=j/w|0; n++; l=Math.min(l,x); r=Math.max(r,x); t=Math.min(t,y); b=Math.max(b,y);
+      for(const k of[x>0?j-1:-1,x<w-1?j+1:-1,j-w,j+w]) if(k>=0&&k<w*h&&mask[k]&&!seen[k]){seen[k]=1;todo.push(k)}}
+    if(!best||n>best.n) best={n,x:l/w,y:t/h,w:(r-l+1)/w,h:(b-t+1)/h};
+  }
+  if(best){best.cx=best.x+best.w/2; best.cy=best.y+best.h/2}
+  return best;
+}
+// 주변과 색이 가장 다른 부분 (꽃, 소품, 조형물처럼 인식 목록에 없는 것)
+function salient(canvas){
+  const W=48,H=64,d=pixels(canvas,W,H), edge=[0,0,0]; let n=0;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++) if(x<4||y<4||x>=W-4||y>=H-4){for(let k=0;k<3;k++)edge[k]+=d[(y*W+x)*4+k];n++}
+  const diff=new Float32Array(W*H); let max=0;
+  for(let i=0;i<W*H;i++){diff[i]=Math.hypot(d[i*4]-edge[0]/n,d[i*4+1]-edge[1]/n,d[i*4+2]-edge[2]/n); max=Math.max(max,diff[i])}
+  if(max<60) return null;
+  const b=blob(diff.map(v=>v>Math.max(50,max*.55)?1:0),W,H);
+  return b&&b.n>W*H*.006&&b.n<W*H*.4?b:null;
+}
+// 가로로 길게 이어지는 경계선
+function horizon(canvas){
+  const W=96,H=128,d=pixels(canvas,W,H), g=(x,y)=>d[(y*W+x)*4]*.3+d[(y*W+x)*4+1]*.6+d[(y*W+x)*4+2]*.1;
+  let best={v:0};
+  for(let y=Math.round(H*.12);y<H*.88;y++){let n=0; for(let x=0;x<W;x++) if(Math.abs(g(x,y+2)-g(x,y-2))>18) n++; if(n>best.v) best={v:n,y}}
+  return best.v>W*.6?{cx:.5,cy:best.y/H}:null;
+}
+// 해처럼 작고 아주 밝은 점
+function brightSpot(canvas){
+  const W=48,H=64,d=pixels(canvas,W,H), l=new Float32Array(W*H); let max=0,sum=0;
+  for(let i=0;i<l.length;i++){l[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1; max=Math.max(max,l[i]); sum+=l[i]}
+  if(max<190||max-sum/l.length<50) return null;
+  const b=blob(l.map(v=>v>max-20?1:0),W,H);
+  return b&&b.n<W*H*.08?b:null;
+}
+const flat=c=>(c.l||[]).length===1&&c.l[0][1]===c.l[0][3]&&!c.b&&!c.e;
+const converging=c=>!c.b&&!c.e&&(c.l||[]).filter(([a,b,d,e])=>a!==d&&b!==e).length>=2&&c.l.length>=2;
+const sun=c=>c.e&&c.e[2]<.15&&genre?.n==='노을·바다';
+async function findSubject(frame,c,name){
+  if(c&&(flat(c)||/수평/.test(name))) return {kind:'수평선',s:horizon(frame)};
+  if(c&&sun(c)) return {kind:'해',s:brightSpot(frame)};
+  if(c&&converging(c)){
+    const small=pixels(frame,120,Math.round(120*frame.height/frame.width)), v=findVP(small,120,small.length/480);
+    if(v) return {kind:'길 끝',s:{cx:v.x,cy:v.y}};
+  }
+  let found=[];
+  try{
+    found=(await loadDetector()).detect(frame).detections.filter(d=>d.categories[0].categoryName!=='dining table').map(d=>{const b=d.boundingBox,
+      o={type:d.categories[0].categoryName,x:b.originX/frame.width,y:b.originY/frame.height,w:b.width/frame.width,h:b.height/frame.height};o.cx=o.x+o.w/2;o.cy=o.y+o.h/2;return o});
+  }catch(e){console.warn('detector',e)}
+  const want=/인물|전신|단체/.test(genre?.n)?['person']:genre?.n==='반려동물'?['dog','cat','bird']:null;
+  const list=want&&found.some(o=>want.includes(o.type))?found.filter(o=>want.includes(o.type)):found;
+  if(genre?.n==='단체·친구'&&list.length>1){
+    const x=Math.min(...list.map(o=>o.x)),y=Math.min(...list.map(o=>o.y)),r=Math.max(...list.map(o=>o.x+o.w)),b=Math.max(...list.map(o=>o.y+o.h));
+    return {kind:'사람들',s:{cx:(x+r)/2,cy:(y+b)/2}};
+  }
+  return {kind:'대상',s:list.sort((a,b)=>b.w*b.h-a.w*a.h)[0]||salient(frame)};
+}
+// ---------- 종류를 고른 뒤: 화살표 하나와 한 줄 안내 ----------
+let coach=null, coachSeen='', coachAt=0, coachCount=0, coachBusy=false, coachNext=0, coachMiss=0, last=null;
+function resetCoach(){coach=null;coachSeen='';coachAt=performance.now();coachCount=0;coachMiss=0;coachNext=0;last=null}
+function goal(c,sub,kind){
+  const near=(v,l)=>l.reduce((a,b)=>Math.abs(v-b)<Math.abs(v-a)?b:a), third=[1/3,.5,2/3];
+  if(c&&kind==='수평선') return {x:sub.cx,y:c.l?c.l[0][1]:manual.at[1]};
+  if(manual){ if(/3분할|황금/.test(manual.n)) return {x:near(sub.cx,manual.at),y:near(sub.cy,manual.at)}; return {x:manual.at[0],y:/1\/3|2\/3/.test(manual.n)?sub.cy:manual.at[1]} }
+  if(c){
+    if(kind==='길 끝') return {x:(c.l[0][2]+c.l[1][2])/2===.5?c.l[0][2]:.5, y:c.l[0][3]};
+    if(c.e) return {x:c.e[0],y:c.e[1]};
+    if(c.b){const b=c.b.reduce((a,v)=>v[2]*v[3]>a[2]*a[3]?v:a); return {x:b[0]+b[2]/2,y:b[1]+b[3]/2}}
+  }
+  if(plan.composition==='radial') return {x:.5,y:.5};
+  return {x:near(sub.cx,third),y:near(sub.cy,third)};
+}
+function advise(t,sub,kind){
+  const dx=sub.cx-t.x, dy=sub.cy-t.y, lim=coach?.good?.16:.1;
+  if(Math.abs(dx)>lim&&Math.abs(dx)>=Math.abs(dy)) return {arrow:dx<0?'left':'right',text:dx<0?'폰을 왼쪽으로':'폰을 오른쪽으로'};
+  if(Math.abs(dy)>lim) return {arrow:dy<0?'up':'down',text:dy<0?'폰을 위로':'폰을 아래로'};
+  return {good:true,text:'좋아요! 지금 찍어보세요'};
+}
+async function coachStep(){
+  if(coachBusy||mode!=='camera'||phase!=='guide'||performance.now()<coachNext) return;
+  coachBusy=true; const me=run, pick=recipe, chosen=manual;
+  try{
+    const c=manual||(genre?genre.r[recipe].c:null), began=performance.now();
+    const {kind,s}=await findSubject(grab(320),c,manual?.n||'');
+    if(me!==run||phase!=='guide'||pick!==recipe||chosen!==manual) return;
+    coachNext=performance.now()+Math.max(700,(performance.now()-began)*5);
+    let next;
+    if(!s){ if(++coachMiss<3) return; next={text:(kind==='대상'?'대상':kind)+'을 못 찾았어요. 선에 맞춰 찍어보세요'}; last=null }
+    else{
+      coachMiss=0;
+      if(last&&Math.hypot(s.cx-last.cx,s.cy-last.cy)<.25){s.cx=(s.cx+last.cx)/2; s.cy=(s.cy+last.cy)/2}
+      last=s; next=advise(goal(c,s,kind),s,kind);
+      if(!next.good) next.text=kind+' 맞추기: '+next.text;
+    }
+    // 두 번 연속 같고, 앞 문구가 2초 이상 보였을 때만 바꿈
+    const key=next.arrow||(next.good?'good':'none'); coachCount=key===coachSeen?coachCount+1:1; coachSeen=key;
+    if(coachCount>=2&&performance.now()-coachAt>2000&&key!==(coach?coach.arrow||(coach.good?'good':'none'):'')){coach=next;coachAt=performance.now()}
+    if(coach&&opt.text) hint(coach.text);
+  }finally{coachBusy=false}
+}
+setInterval(coachStep,400);
+
+// ---------- 무엇이 보이는지 확률로 알려주기 ----------
+// plant.tflite: 식물 2천여 종 + 배경, thing.tflite: 사물 1000종 (번호 범위를 묶어서 계산)
+const span=(a,b)=>Array.from({length:b-a+1},(_,i)=>a+i);
+const GROUPS=[
+  ['음식',[...span(925,966)],'음식'], ['음료·컵',[967,968,969,970],'카페·디저트'],
+  ['건물',[426,443,450,484,498,501,539,581,625,664,669,699,728,833,874],'건물'],
+  ['풍경·바다',span(971,981),'풍경'], ['강아지',span(152,269),'반려동물'], ['고양이',span(282,286),'반려동물'],
+];
+let classifiers, seenKind=null, kindBusy=false;
+function loadClassifiers(){
+  return classifiers||=inTurn(async()=>{
+    const v=await import('./vision_bundle.mjs');
+    const make=async file=>v.ImageClassifier.createFromOptions({wasmLoaderPath:'./vision_wasm_internal.js',wasmBinaryPath:'./vision_wasm_internal.wasm'},
+      {baseOptions:{modelAssetBuffer:new Uint8Array(await(await fetch(file)).arrayBuffer())},runningMode:'IMAGE'});
+    return [await make('./plant.tflite'), await make('./thing.tflite')];
+  }).catch(e=>{classifiers=null;throw e});
+}
+async function whatIs(canvas){
+  const [plant,thing]=await loadClassifiers();
+  const scores=m=>m.classify(canvas).classifications[0].categories;
+  const bg=scores(plant).find(c=>c.index===2101)?.score ?? 1;
+  const all=scores(thing), found=[{name:'꽃·식물',pct:1-bg,genre:'꽃·식물'}];
+  for(const[name,ids,g]of GROUPS){const set=new Set(ids); found.push({name,genre:g,pct:all.reduce((t,c)=>t+(set.has(c.index)?c.score:0),0)})}
+  try{
+    const people=(await loadDetector()).detect(canvas).detections.filter(d=>d.categories[0].categoryName==='person');
+    if(people.length) found.push({name:people.length>2?'사람들':'사람',genre:people.length>2?'단체·친구':'인물 상반신',pct:Math.max(...people.map(d=>d.categories[0].score))});
+  }catch(e){console.warn('person',e)}
+  const best=found.sort((a,b)=>b.pct-a.pct)[0];
+  return best.pct>=.5?{...best,pct:Math.round(best.pct*100)}:null;
+}
+async function kindStep(){
+  if(kindBusy||mode!=='camera'||phase==='analyzing'||phase==='align'){ if(mode!=='camera'){$('kind').hidden=true;seenKind=null} return }
+  kindBusy=true;
+  try{
+    seenKind=await whatIs(grab(320));
+    $('kind').hidden=!seenKind||mode!=='camera'||!opt.text;
+    if(seenKind) $('kind').textContent='🔎 '+seenKind.name+' '+seenKind.pct+'%';
+  }catch(e){console.warn('kind',e)}
+  finally{kindBusy=false}
+}
+setInterval(kindStep,2500);
 
 // ---------- 분석 ----------
 const PROMPT=pitch=>(genre?`사용자는 '${genre.n}' 사진을 찍으려 해. 아래 구도 중 지금 화면에 가장 맞는 번호를 "recipe"(0부터)에 넣고, summary에는 그 구도로 찍는 구체적인 배치 조언을 써.\n${genre.r.map((r,i)=>i+': '+r.n+' - '+r.t).join('\n')}\n`:'')+`너는 사진 구도 코치야. 첨부한 이미지는 사용자가 지금 카메라로 보고 있는 세로 화면이야.
@@ -420,15 +580,16 @@ function findVP(px,W,H){
 }
 
 // Claude를 못 쓸 때: 폰 안의 객체 인식 + 간단한 규칙
-let detector, loading;
+let detector, loading, queue=Promise.resolve();
+const inTurn=job=>{const next=queue.then(job); queue=next.catch(()=>{}); return next};
 function loadDetector(){
-  return loading||=(async()=>{
+  return loading||=inTurn(async()=>{
     const v=await import('./vision_bundle.mjs');
     const bytes=new Uint8Array(await(await fetch('./model.tflite')).arrayBuffer());
     detector=await v.ObjectDetector.createFromOptions({wasmLoaderPath:'./vision_wasm_internal.js',wasmBinaryPath:'./vision_wasm_internal.wasm'},
       {baseOptions:{modelAssetBuffer:bytes},runningMode:'IMAGE',scoreThreshold:.35,maxResults:4});
     return detector;
-  })().catch(e=>{loading=null;throw e});
+  }).catch(e=>{loading=null;throw e});
 }
 async function basic(canvas){
   await loadDetector();
@@ -444,7 +605,7 @@ async function basic(canvas){
   const small=document.createElement('canvas'); small.width=120; small.height=Math.round(120*canvas.height/canvas.width);
   const sx=small.getContext('2d',{willReadFrequently:true}); sx.drawImage(canvas,0,0,small.width,small.height);
   const big=found.some(i=>i.name!=='대상'&&i.w*i.h>.2);
-  const vp=big?null:findVP(sx.getImageData(0,0,small.width,small.height).data,small.width,small.height);
+  const vp=big||(genre&&genre.n!=='거리·여행')?null:findVP(sx.getImageData(0,0,small.width,small.height).data,small.width,small.height);
   if(vp){
     const z=.6, c={x:cl(Math.min(vp.x-z/2,1-z)),y:cl(Math.min(vp.y-z/2,1-z)),w:z};
     return clean({scene:'거리·건물',crop:c,composition:'radial',vp:{x:(vp.x-c.x)/z,y:(vp.y-c.y)/z},pitch:0,
@@ -523,7 +684,7 @@ setInterval(()=>{if(phase==='guide')showAngle()},700);
 function enterGuide(){
   zoomed=plan.zoom>=1.15?plan.zoom:1;
   video.style.transform=`scale(${zoomed})`;
-  phase='guide'; $('zoom').hidden=true; hint(genre?genre.r[recipe].t:'노란 상자에 맞춰 배치하고 찍어보세요'); showTip(); showRecipes();
+  phase='guide'; resetCoach(); $('zoom').hidden=true; hint(genre?genre.r[recipe].t:'노란 상자에 맞춰 배치하고 찍어보세요'); showTip(); showRecipes();
 }
 $('zoom').onclick=enterGuide;
 $('guide').onclick=openGenres;
@@ -594,6 +755,7 @@ function draw(){
     ctx.save(); ctx.translate(c.x*w,c.y*h); drawComp(ctx,genre.r[recipe].c,c.s*w,c.s*h,2); ctx.restore();
   }
   if(manual&&opt.guide&&phase!=='align') drawComp(ctx,manual,w,h,1.5);
+  if(phase==='guide'&&mode==='camera'&&coach) arrow(coach.arrow,w,h);
   // 수평선 표시 (센서를 켠 경우, 3도 넘게 기울면 노란색)
   if(mode==='camera'&&tilt.roll!==null){
     ctx.save();ctx.translate(w/2,h/2);ctx.rotate(tilt.roll*Math.PI/180);
@@ -616,7 +778,7 @@ requestAnimationFrame(loop);
 // ---------- 카메라 / 사진 ----------
 function ready(m){
   mode=m; const [W,H]=size(source()); $('stage').style.aspectRatio=W+'/'+H;
-  video.hidden=m!=='camera'; photo.hidden=m!=='photo'; $('empty').hidden=true;
+  video.hidden=m!=='camera'; photo.hidden=m!=='photo'; seenKind=null; $('kind').hidden=true; $('empty').hidden=true;
   $('shot').disabled=m!=='camera'; reset();
 }
 $('cam').onclick=async()=>{
