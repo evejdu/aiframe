@@ -15,19 +15,21 @@ button:disabled{opacity:.4}
 #stage video,#stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transition:transform .5s}
 #over{position:absolute;inset:0;width:100%;height:100%}
 .pill{position:absolute;left:50%;transform:translateX(-50%);background:#000b;border-radius:20px;padding:8px 14px;font-size:13px;text-align:center}
-#hint{top:10px;width:max-content;max-width:92%}
+#hint{top:52px;width:max-content;max-width:92%}
 #count{top:12%;font-size:56px;font-weight:700;background:none;text-shadow:0 0 8px #000}
 #tip{width:100%;max-width:440px;background:#222;border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.45}
 #zoomrow{position:absolute;bottom:10px;left:0;right:0;display:flex;gap:8px;justify-content:center}
-#comp{position:absolute;top:54px;right:8px;background:#000b;border-radius:16px;padding:6px 12px;font-size:13px}
+#comp{position:absolute;top:8px;right:8px;cursor:pointer;background:#000b;border-radius:16px;padding:6px 12px;font-size:13px}
 #tip b{color:#ffe14d;display:block;font-size:12px}
 #angle{color:#7cf5c4;margin-top:4px}
 #saved{flex-direction:column;background:#fff;color:#111;border-radius:14px;padding:14px}
 #saved img{width:70%;border-radius:4px}
 #saved dl{display:flex;width:100%;text-align:center}#saved dl div{flex:1}#saved dt{font-size:10px;color:#888}#saved dd{font-size:13px;font-weight:700;margin:0}
 #saved .f{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}#saved button[aria-pressed=true]{background:#38e06a;color:#000}
-#light{top:56px;left:8px;transform:none;max-width:62%;background:#5a3d00e6;text-align:left}
-#live{width:100%;max-width:440px;min-height:42px;background:#222;border-radius:21px;padding:10px 16px;text-align:center}
+#light{top:96px;left:8px;transform:none;max-width:62%;background:#5a3d00e6;text-align:left}
+#live{position:absolute;left:10px;right:64px;bottom:10px;background:#000b;border-radius:21px;padding:10px 14px;text-align:center}
+#sun{position:absolute;right:10px;bottom:10px;width:44px;height:44px;border-radius:50%;padding:0;background:#000a;font-size:20px}
+#sun[aria-pressed=true]{border-color:#ffe14d;color:#ffe14d}
 #settings{flex-direction:column;align-items:stretch;background:#181818;border-radius:14px;padding:12px 16px}
 #settings label{display:flex;justify-content:space-between;padding:7px 0}#settings input{width:20px;height:20px}
 #catalog{grid-template-columns:repeat(4,1fr);display:grid;width:100%;max-width:440px;gap:8px}
@@ -40,7 +42,7 @@ button:disabled{opacity:.4}
 #genres button{border-radius:12px;padding:14px 6px;font-size:14px;display:flex;align-items:center;justify-content:center;text-align:center}
 #genres .wide{grid-column:1/-1;flex-direction:row;justify-content:center}
 #recipes{flex-wrap:wrap}#recipes button[aria-pressed=true]{background:#ffe14d;color:#000}
-#kind{left:8px;top:96px;transform:none;background:#000c;color:#7cf5c4;font-weight:700}
+#kind{left:8px;top:8px;transform:none;background:#000c;color:#7cf5c4;font-weight:700}
 #genres button.hit{border:3px solid #38e06a;color:#38e06a}
 #zoom{background:#38e06a;color:#000;border:0;font-weight:700}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aaa}
@@ -50,13 +52,14 @@ label.btn{width:96px;text-align:center}
 small{color:#888;text-align:center;max-width:440px}
 [hidden]{display:none!important}
 </style></head><body>
-<header><b>AI FRAME</b><span id="status"></span><button id="level">수평</button><button id="gear" aria-expanded="false">설정</button></header>
+<header><b>AI FRAME</b><span id="status"></span><button id="gear" aria-expanded="false">설정</button></header>
 <div class="row" id="settings" hidden>
   <label>구도 윤곽선<input type="checkbox" id="sGuide"></label>
   <label>방향 화살표<input type="checkbox" id="sArrow"></label>
   <label>안내 문구<input type="checkbox" id="sText"></label>
   <label>실시간 안내<input type="checkbox" id="sLive"></label>
   <label>빛 안내<input type="checkbox" id="sLight"></label>
+  <label>수평·각도 센서<button id="level">켜기</button></label>
 </div>
 <div id="stage">
   <video id="video" playsinline muted hidden></video><img id="photo" alt="불러온 사진" hidden>
@@ -68,9 +71,10 @@ small{color:#888;text-align:center;max-width:440px}
   <div id="light" class="pill" role="status" hidden></div>
   <div id="genres" hidden></div>
   <div id="kind" class="pill" role="status" hidden></div>
+  <div id="live" role="status" hidden></div>
+  <button id="sun" aria-label="밝기 조절" aria-pressed="false" hidden>☀</button>
   <div id="zoomrow"><button id="zoom" hidden></button><button id="cancel" aria-label="가이드 닫기" hidden>✕</button></div>
 </div>
-<div id="live" role="status" hidden></div>
 <div id="bright" hidden><span>밝기</span><input id="ev" type="range" min="-1" max="1" step="0.1" value="0" aria-label="밝기 조절"><button id="ev0">0</button></div>
 <div id="recipes" class="row" hidden></div>
 <div id="tip" hidden><b>총평</b><span id="summary"></span><div id="angle"></div></div>
@@ -79,7 +83,7 @@ small{color:#888;text-align:center;max-width:440px}
   <button id="shot" aria-label="촬영" disabled></button>
   <button id="guide" disabled>AI 가이드</button>
 </div>
-<div class="row"><button id="cam">카메라 켜기</button><button id="pick" aria-expanded="false">구도 목록</button></div>
+<div class="row"><button id="cam">카메라 켜기</button><button id="pick" aria-expanded="false" hidden>구도 목록</button></div>
 <div id="catalog" hidden></div>
 <div class="row" id="saved" hidden></div>
 <small id="note"></small>
@@ -172,6 +176,7 @@ for(const c of [null,...COMPS]){
   const x=cv.getContext('2d'); if(c) drawComp(x,c,108,144,3); else{x.fillStyle='#38e06a';x.font='bold 40px system-ui';x.textAlign='center';x.fillText('AI',54,86)}
   btn.append(cv,name); btn.setAttribute('aria-pressed',!c); btn.onclick=()=>choose(c); $('catalog').append(btn);
 }
+$('comp').onclick=()=>$('pick').click(); // 화면의 구도 이름을 누르면 목록 열기
 $('pick').onclick=()=>{$('catalog').hidden=!$('catalog').hidden;$('pick').setAttribute('aria-expanded',!$('catalog').hidden);if(!$('catalog').hidden)$('catalog').scrollIntoView({behavior:'smooth'})};
 
 // ---------- 밝기 ----------
@@ -181,7 +186,7 @@ function setupBright(){
   const cap=track()?.getCapabilities?.().exposureCompensation;
   hardware=!!cap&&cap.max>cap.min;
   const ev=$('ev'); ev.min=hardware?cap.min:-1; ev.max=hardware?cap.max:1; ev.step=hardware?cap.step||.1:.1;
-  ev.value=0; softLight=1; video.style.filter=''; $('bright').hidden=false;
+  ev.value=0; softLight=1; video.style.filter=''; $('bright').hidden=true; $('sun').hidden=false; $('sun').setAttribute('aria-pressed','false');
 }
 $('ev').oninput=async()=>{
   const v=+$('ev').value;
@@ -235,7 +240,7 @@ function checkLight(){
   side=Math.abs(m.l-m.r)>35?(m.l>m.r?'왼쪽':'오른쪽'):'';
   lightCount=now===lightSeen?lightCount+1:1; lightSeen=now;
   if(lightCount>=3) lightMsg=now; // 세 번 연속일 때만 바꿔 깜빡임 방지
-  $('light').textContent='☀ '+lightMsg; $('light').hidden=!(opt.light&&lightMsg);
+  $('light').textContent='☀ '+lightMsg; $('light').hidden=!(opt.light&&lightMsg&&$('hint').hidden);
 }
 
 // ---------- 실시간 안내 (AI 가이드를 누르기 전) ----------
@@ -294,7 +299,7 @@ function alignAdvice(dx,dy){
 }
 function arrow(type,w,h){
   if(!opt.arrow||!type) return;
-  const pos={left:['←',30,h/2],right:['→',w-30,h/2],up:['↑',w/2,104],down:['↓',w/2,h-64]}[type];
+  const pos={left:['←',30,h/2],right:['→',w-30,h/2],up:['↑',w/2,150],down:['↓',w/2,h-108]}[type];
   ctx.save();ctx.fillStyle='#ffe14d';ctx.font='bold 46px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
   if(pos) ctx.fillText(...pos);
   else{const g=type==='closer'?['↖','↗','↙','↘']:['↘','↙','↗','↖'];[[34,110],[w-34,110],[34,h-70],[w-34,h-70]].forEach((q,i)=>ctx.fillText(g[i],...q))}
@@ -384,7 +389,9 @@ function openGenres(){
     b.onclick=()=>{$('genres').hidden=true; genre=g; if(manual) choose(null); start()}; return b};
   const title=document.createElement('b'); title.textContent='어떤 사진을 찍나요?';
   const close=document.createElement('button'); close.textContent='닫기'; close.className='wide'; close.onclick=()=>{$('genres').hidden=true};
-  $('genres').append(title,make('AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.n,g)),close);
+  const direct=document.createElement('button'); direct.textContent='▦ 구도 직접 고르기'; direct.className='wide';
+  direct.onclick=()=>{$('genres').hidden=true; $('pick').click()};
+  $('genres').append(title,make('AI가 알아서',null,'wide'),...GENRES.map(g=>make(g.n,g)),direct,close);
 }
 
 // ---------- 대상 찾기: 물체 인식 + 수평선 · 밝은 점 · 눈에 띄는 부분 ----------
@@ -639,7 +646,7 @@ function reset(){
   for(const id of manual?['hint','count','tip','zoom','cancel']:['hint','count','tip','zoom','cancel','comp']) $(id).hidden=true;
   $('status').textContent=''; $('recipes').hidden=true; $('genres').hidden=true; $('guide').disabled=!mode;
 }
-function hint(text){$('hint').textContent=text;$('hint').hidden=!text}
+function hint(text){$('hint').textContent=text;$('hint').hidden=!text;if(text)$('light').hidden=true}
 
 async function start(){
   reset(); const me=run; phase='analyzing'; $('guide').disabled=true; $('cancel').hidden=false;
@@ -689,6 +696,7 @@ function enterGuide(){
 $('zoom').onclick=enterGuide;
 $('guide').onclick=openGenres;
 $('cancel').onclick=reset;
+$('sun').onclick=()=>{const open=$('bright').hidden; $('bright').hidden=!open; $('sun').setAttribute('aria-pressed',open)};
 
 // ---------- 그리기 ----------
 function corners(x,y,w,h){
@@ -777,6 +785,7 @@ requestAnimationFrame(loop);
 
 // ---------- 카메라 / 사진 ----------
 function ready(m){
+  $('cam').hidden=m==='camera';
   mode=m; const [W,H]=size(source()); $('stage').style.aspectRatio=W+'/'+H;
   video.hidden=m!=='camera'; photo.hidden=m!=='photo'; seenKind=null; $('kind').hidden=true; $('empty').hidden=true;
   $('shot').disabled=m!=='camera'; reset();
@@ -787,12 +796,13 @@ $('cam').onclick=async()=>{
     video.srcObject?.getTracks().forEach(t=>t.stop());
     video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:960}}});
     await video.play(); ready('camera'); setupBright();
+    track().addEventListener('ended',()=>{$('cam').hidden=false});
     track().applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
   }catch(e){$('empty').hidden=false;$('empty').textContent='여기서는 카메라를 쓸 수 없어요. 폰의 Chrome·Safari에서 이 링크를 열거나, 사진을 불러오세요'}
 };
 $('file').onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
-  video.srcObject?.getTracks().forEach(t=>t.stop()); reset(); mode=null; $('bright').hidden=true;
+  video.srcObject?.getTracks().forEach(t=>t.stop()); reset(); mode=null; $('bright').hidden=true; $('sun').hidden=true;
   photo.onload=()=>{ready('photo');openGenres()};
   photo.src=URL.createObjectURL(f); e.target.value='';
 };
@@ -839,7 +849,7 @@ function onMotion(e){
   const [x,y,z]=g,total=Math.hypot(x,y,z); if(total<1) return;
   tilt={roll:Math.hypot(x,y)>total*.45&&Math.abs(Math.atan2(x,y))<Math.PI/4?Math.atan2(x,y)*180/Math.PI:null,
         pitch:Math.asin(Math.max(-1,Math.min(1,z/total)))*180/Math.PI};
-  $('level').textContent='수평 ✓';
+  $('level').textContent='켜짐 ✓';
 }
 $('level').onclick=async()=>{
   try{
